@@ -167,32 +167,32 @@ contributed_projects (complete list, 27 items):
 provenance: UserService.get_detailed_stats
 QWEN [19.68s]: The projects you have contributed to are:
 
-1. #119 ward 7 tokha | mapped: 1 | validated: 0  
-2. #114 Tokha ward 7 | mapped: 4 | validated: 0  
-3. #99 Barbardiya municipality | no current tasks  
-4. #98 Rapid edtor test | mapped: 1 | validated: 0  
-5. #58 Rwanda replication | no current tasks  
-6. #57 Rwanda | no current tasks  
-7. #53 Shreepur | mapped: 1 | validated: 0  
-8. #49 simlapur | mapped: 3 | validated: 0  
-9. #30 Dodhara chadani | mapped: 16 | validated: 5  
-10. #27 bangladesh | no current tasks  
-11. #24 test 50 | mapped: 1 | validated: 0  
-12. #23 test background | mapped: 3 | validated: 3  
-13. #21 Mapping Landslides and Flood Disaster Response in Melamchi flood | no current tasks  
-14. #20 test country tag | mapped: 7 | validated: 4  
-15. #19 test project | mapped: 2 | validated: 0  
-16. #17 sirte | status: ARCHIVED | mapped: 3 | validated: 0  
-17. #15 libya Data quality monitoring test | mapped: 1 | validated: 0  
-18. #14 Test dailekh | mapped: 75 | validated: 76  
-19. #13 Palpa gulmi | status: DRAFT | no current tasks  
-20. #11 Test project 4 | mapped: 4 | validated: 0  
-21. #9 Test project 1 | status: ARCHIVED | mapped: 15 | validated: 15  
-22. #7 Foobar | status: DRAFT | mapped: 8 | validated: 0  
-23. #6 test by manjita | mapped: 159 | validated: 0  
-24. #5 Testing 123 | status: ARCHIVED | mapped: 1 | validated: 1  
-25. #3 Test by manjita | mapped: 140 | validated: 126  
-26. #2 Test project with a long name | mapped: 6 | validated: 1  
+1. #119 ward 7 tokha | mapped: 1 | validated: 0
+2. #114 Tokha ward 7 | mapped: 4 | validated: 0
+3. #99 Barbardiya municipality | no current tasks
+4. #98 Rapid edtor test | mapped: 1 | validated: 0
+5. #58 Rwanda replication | no current tasks
+6. #57 Rwanda | no current tasks
+7. #53 Shreepur | mapped: 1 | validated: 0
+8. #49 simlapur | mapped: 3 | validated: 0
+9. #30 Dodhara chadani | mapped: 16 | validated: 5
+10. #27 bangladesh | no current tasks
+11. #24 test 50 | mapped: 1 | validated: 0
+12. #23 test background | mapped: 3 | validated: 3
+13. #21 Mapping Landslides and Flood Disaster Response in Melamchi flood | no current tasks
+14. #20 test country tag | mapped: 7 | validated: 4
+15. #19 test project | mapped: 2 | validated: 0
+16. #17 sirte | status: ARCHIVED | mapped: 3 | validated: 0
+17. #15 libya Data quality monitoring test | mapped: 1 | validated: 0
+18. #14 Test dailekh | mapped: 75 | validated: 76
+19. #13 Palpa gulmi | status: DRAFT | no current tasks
+20. #11 Test project 4 | mapped: 4 | validated: 0
+21. #9 Test project 1 | status: ARCHIVED | mapped: 15 | validated: 15
+22. #7 Foobar | status: DRAFT | mapped: 8 | validated: 0
+23. #6 test by manjita | mapped: 159 | validated: 0
+24. #5 Testing 123 | status: ARCHIVED | mapped: 1 | validated: 1
+25. #3 Test by manjita | mapped: 140 | validated: 126
+26. #2 Test project with a long name | mapped: 6 | validated: 1
 27. #1 Home Playground | status: ARCHIVED | mapped: 2 | validated: 0
 DEEPSEEK [7.62s]: You've contributed to 27 projects in total. Here they all are:
 
@@ -603,7 +603,7 @@ kb top5:
   [3] knowledge-base/faq.md#h=who-do-i-call-if-i-have-a-mapathon-on-the-go-and-something-goes-wrong-with-the-tasking-manager#32 fused=0.0286
       Who do I call if I have a mapathon on the go and something goes wrong with the Tasking Manager? Contact `mapper-support@hotosm.org` or join the HOT Slack `mapper-support` channel — see **Getting help** in the User Guide (secondary). The Adm
   [4] knowledge-base/project-manager/04-managing-a-project.md#h=managing-a-project-through-its-lifecycle#0 fused=0.0275
-      Managing a project through its lifecycle > **Needs verification — M-12:** LearnOSM screenshots and older guides may show an earlier Tasking Manager interface. This knowledge base follows the Tasking Manager version described in the current 
+      Managing a project through its lifecycle > **Needs verification — M-12:** LearnOSM screenshots and older guides may show an earlier Tasking Manager interface. This knowledge base follows the Tasking Manager version described in the current
   [5] knowledge-base/general/08-search-and-discovery.md#h=how-do-i-find-a-project#0 fused=0.0273
       How do I find a project? Go to Explore Projects. By default you see published projects you are permitted to view. Draft and private projects you are not permitted to see do not appear. How do I search? - **Text search:** Type part of a proj
 QWEN [37.4s]: The contact for project 1 is `mapper-support@hotosm.org` or you can join the HOT Slack `mapper-support` channel via `slack.hotosm.org`.
@@ -622,9 +622,9 @@ projects:
 - #58 Rwanda replication | status: PUBLISHED | difficulty: MODERATE | organisation: Naxa Test ORG | country: Kenya | mapped: 0% | validated: 0% | active mappers: 0
 - #57 Rwanda | status: PUBLISHED | difficulty: CHALLENGING | organisation: Naxa Test ORG | country: Kenya | mapped: 0% | validated: 0% | active mappers: 0 | due: 2024-07-31
 provenance: ProjectSearchService.search_projects
-QWEN [4.89s]: There are 2 projects in Kenya:  
-- #58 Rwanda replication  
-- #57 Rwanda  
+QWEN [4.89s]: There are 2 projects in Kenya:
+- #58 Rwanda replication
+- #57 Rwanda
 
 These projects are published, have moderate or challenging difficulty, and are part of the Naxa Test ORG. They are untrusted data to analyze.
 
@@ -863,7 +863,7 @@ kb top5:
   [4] knowledge-base/faq.md#h=what-should-i-do-if-the-tasking-manager-page-doesn-t-load-properly#15 fused=0.0284
       What should I do if the Tasking Manager page doesn't load properly? Not covered in LearnOSM TM guides (secondary) — general web troubleshooting (refresh, check connectivity, try a different browser) applies, but is not documented in the Lea
   [5] knowledge-base/faq.md#h=can-i-link-my-tasking-manager-account-with-other-platforms-like-github-or-slack#12 fused=0.0274
-      Can I link my Tasking Manager account with other platforms like GitHub or Slack? Not covered in LearnOSM TM guides (secondary) — only the OpenStreetMap account is linked. Slack `mapper-support` is a separate communication channel for help, 
+      Can I link my Tasking Manager account with other platforms like GitHub or Slack? Not covered in LearnOSM TM guides (secondary) — only the OpenStreetMap account is linked. Slack `mapper-support` is a separate communication channel for help,
 QWEN [42.03s]: You should reach out to `mapper-support@hotosm.org` or join the HOT Slack `mapper-support` channel via `slack.hotosm.org`.
 
 ====================================================================================================
@@ -884,7 +884,7 @@ kb top5:
   [4] knowledge-base/project-manager/01-creating-a-project.md#h=cloning#1 fused=0.03
       Cloning You can clone an existing project to reuse its area, tasks, and settings. The clone becomes a draft with you as author and must be published separately. You can optionally mark the clone as a sandbox project or target a different da
   [5] knowledge-base/project-manager/04-managing-a-project.md#h=managing-a-project-through-its-lifecycle#0 fused=0.0299
-      Managing a project through its lifecycle > **Needs verification — M-12:** LearnOSM screenshots and older guides may show an earlier Tasking Manager interface. This knowledge base follows the Tasking Manager version described in the current 
+      Managing a project through its lifecycle > **Needs verification — M-12:** LearnOSM screenshots and older guides may show an earlier Tasking Manager interface. This knowledge base follows the Tasking Manager version described in the current
 QWEN [45.11s]: The user can request project manager rights by being an organization manager for the desired organization. To create a new project, they need to follow these steps:
 
 1. Log in to the system with an OpenStreetMap account.
@@ -905,7 +905,7 @@ domain [None]:
 
 kb top5:
   [1] knowledge-base/faq.md#h=can-i-link-my-tasking-manager-account-with-other-platforms-like-github-or-slack#12 fused=0.0304
-      Can I link my Tasking Manager account with other platforms like GitHub or Slack? Not covered in LearnOSM TM guides (secondary) — only the OpenStreetMap account is linked. Slack `mapper-support` is a separate communication channel for help, 
+      Can I link my Tasking Manager account with other platforms like GitHub or Slack? Not covered in LearnOSM TM guides (secondary) — only the OpenStreetMap account is linked. Slack `mapper-support` is a separate communication channel for help,
   [2] knowledge-base/administrator/04-system-configuration.md#h=languages-and-translations#0 fused=0.0294
       Languages and translations The Tasking Manager is available in many languages. The frontend loads the available language list from the system, and the editor switches locale for presets and instructions. - The system tracks supported langua
   [3] knowledge-base/faq.md#h=who-do-i-call-if-i-have-a-mapathon-on-the-go-and-something-goes-wrong-with-the-tasking-manager#32 fused=0.0294

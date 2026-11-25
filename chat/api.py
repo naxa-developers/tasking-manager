@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import os
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 from databases import Database
 from fastapi import APIRouter, Depends, HTTPException
@@ -14,21 +14,40 @@ from backend.db import db_connection, get_db
 from backend.models.dtos.user_dto import AuthUserDTO
 from backend.services.users.authentication_service import login_required
 from chat import sessions
+from chat.concurrency import ModelBusy, model_slot
 from chat.config import validate_chat_config
 from chat.health import rag_health, rag_readiness
 from chat.pipeline import Delta, Finished, Turn as TurnResult
-from chat.pipeline import run_turn, stream_turn
-from chat.rate_limit import check_rate_limit
+from chat.pipeline import answer_prepared, prepare_turn, stream_prepared
+from chat.rate_limit import RateLimitDecision, check_rate_limit
 
 router = APIRouter(prefix="/rag", tags=["rag"])
 
 MAX_QUESTION_CHARS = 4000
+# /rag/ask takes history from the client: at most the turns a session would
+# use (a question and an answer each), each message bounded.
+MAX_HISTORY_MESSAGES = 2 * sessions.MAX_CONTEXT_TURNS
+MAX_HISTORY_MESSAGE_CHARS = 8000
+
+_BUSY_MESSAGE = "The assistant is busy. Try again in a moment."
+_BUSY_RETRY_SECONDS = 10
 
 _STREAM_HEADERS = {
     "Cache-Control": "no-cache",
     "Connection": "keep-alive",
     "X-Accel-Buffering": "no",
 }
+
+
+def _db_connection() -> Any:
+    """A pooled connection for one short block of database work.
+
+    The turn routes take no request-scoped connection: generation can run for
+    minutes, and a pooled connection held through it starves the rest of the
+    Tasking Manager on that worker. Each block opens its own connection and
+    releases it before the model runs.
+    """
+    return db_connection.database.connection()
 
 
 class CreateSessionDTO(BaseModel):
@@ -74,10 +93,21 @@ class AskTurnDTO(BaseModel):
     client_message_id: Optional[str] = Field(default=None, max_length=64)
 
 
+class HistoryMessage(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str = Field(max_length=MAX_HISTORY_MESSAGE_CHARS)
+
+
 class AskRequest(BaseModel):
     question: str = Field(min_length=1, max_length=MAX_QUESTION_CHARS)
-    history: List[Dict[str, str]] = Field(default_factory=list)
+    # Bounded like a stored session's context; larger bodies get a 422.
+    history: List[HistoryMessage] = Field(
+        default_factory=list, max_length=MAX_HISTORY_MESSAGES
+    )
     stream: bool = False
+
+    def history_dicts(self) -> List[Dict[str, str]]:
+        return [message.model_dump() for message in self.history]
 
 
 def _session_dto(row: Dict[str, Any]) -> SessionDTO:
@@ -128,7 +158,32 @@ def _from_result(
     )
 
 
-def _rate_limited(retry_after: int) -> JSONResponse:
+def _busy() -> JSONResponse:
+    """Every model slot on this worker stayed taken for the whole queue wait."""
+    return JSONResponse(
+        content={
+            "Error": "Chat is busy",
+            "detail": _BUSY_MESSAGE,
+            "SubCode": "RAGBusy",
+        },
+        status_code=503,
+        headers={"Retry-After": str(_BUSY_RETRY_SECONDS)},
+    )
+
+
+def _rate_limited(decision: RateLimitDecision) -> JSONResponse:
+    retry_after = decision.retry_after
+    if decision.unavailable:
+        # The limiter could not count the turn, so it was refused (fail closed).
+        return JSONResponse(
+            content={
+                "Error": "Chat temporarily unavailable",
+                "detail": f"Try again in {retry_after} seconds.",
+                "SubCode": "RAGUnavailable",
+            },
+            status_code=503,
+            headers={"Retry-After": str(retry_after)},
+        )
     return JSONResponse(
         content={
             "Error": "Rate limit exceeded",
@@ -309,10 +364,10 @@ async def _persist_turn(
     db: Any = None,
     client_message_id: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
-    """Write the turn; mid-stream callers use a fresh pooled connection."""
+    """Write the turn, on a fresh pooled connection unless ``db`` is given."""
     try:
         if db is None:
-            async with db_connection.database.connection() as fresh:
+            async with _db_connection() as fresh:
                 return await _append(
                     fresh,
                     session_id,
@@ -385,11 +440,26 @@ def _stream_replay(saved: Dict[str, Any]) -> StreamingResponse:
     )
 
 
+async def _answer_turn(
+    question: str, user_id: int, history: List[Dict[str, str]]
+) -> TurnResult:
+    """Route, fetch and answer one turn inside a model slot; may raise ModelBusy.
+
+    The connection covers routing and the evidence fetch only, and is back in
+    the pool before the model generates.
+    """
+    async with model_slot():
+        async with _db_connection() as db:
+            prepared = await prepare_turn(
+                question, user_id=user_id, db=db, history=history
+            )
+        return await answer_prepared(prepared)
+
+
 def _stream_response(
     session_id: Optional[int],
     question: str,
     user_id: int,
-    db: Any,
     history: List[Dict[str, str]],
     client_message_id: Optional[str] = None,
 ) -> StreamingResponse:
@@ -399,35 +469,32 @@ def _stream_response(
         final: Optional[TurnResult] = None
         saved: Optional[Dict[str, Any]] = None
         try:
-            # A streaming response outlives the request handler, so ``db`` is
-            # already released here. Hold a pooled connection for the stream.
-            async with db_connection.database.connection() as conn:
-                async for event in stream_turn(
-                    question, user_id=user_id, db=conn, history=history
-                ):
+            async with model_slot():
+                # Hold a connection only while the turn is routed and its
+                # evidence fetched; it is back in the pool before generation.
+                async with _db_connection() as conn:
+                    prepared = await prepare_turn(
+                        question, user_id=user_id, db=conn, history=history
+                    )
+                async for event in stream_prepared(prepared):
                     if isinstance(event, Delta):
                         yield _frame("message", {"delta": event.text})
                     elif isinstance(event, Finished):
                         final = event.turn
-                if (
-                    session_id is not None
-                    and final is not None
-                    and final.reason != "error"
-                ):
-                    try:
-                        saved = await _append(
-                            conn,
-                            session_id,
-                            user_id,
-                            question,
-                            final,
-                            client_message_id=client_message_id,
-                        )
-                    except Exception:
-                        # Losing the audit row must not lose the answer.
-                        logger.exception(
-                            f"failed to persist turn for session {session_id}"
-                        )
+            if session_id is not None and final is not None and final.reason != "error":
+                # A fresh short-lived connection. A failed write is logged and
+                # returns None: losing the audit row must not lose the answer.
+                saved = await _persist_turn(
+                    session_id,
+                    user_id,
+                    question,
+                    final,
+                    client_message_id=client_message_id,
+                )
+        except ModelBusy:
+            yield _frame("error", {"error": _BUSY_MESSAGE})
+            yield _frame("done", {})
+            return
         except Exception:
             logger.exception("turn stream failed")
             yield _frame("error", {"error": "Answer generation failed"})
@@ -454,50 +521,51 @@ async def send_turn(
     session_id: int,
     body: AskTurnDTO,
     user: AuthUserDTO = Depends(login_required),
-    db: Database = Depends(get_db),
 ):
     """Send one turn: answer the question in the context of this session."""
     _require_chat_enabled()
     _require_chat_config()
-    try:
-        await sessions.get_session(session_id, user.id, db)
-        prior = await sessions.list_turns(
-            session_id,
-            user.id,
-            db,
-            limit=sessions.MAX_CONTEXT_TURNS,
-            newest_first=True,
-        )
-    except sessions.SessionNotFound:
-        raise HTTPException(status_code=404, detail="Session not found") from None
-
-    if body.client_message_id:
-        existing = await sessions.get_turn_by_client_id(
-            session_id, user.id, body.client_message_id, db
-        )
-        if existing is not None:
-            if body.stream:
-                return _stream_replay(existing)
-            return _turn_dto(existing)
-
-    decision = await check_rate_limit(user.id, db)
-    if not decision.allowed:
-        return _rate_limited(decision.retry_after)
-
     question = body.question.strip()
-    history = sessions.history_from_turns(list(reversed(prior)))
+    async with _db_connection() as db:
+        try:
+            await sessions.get_session(session_id, user.id, db)
+            prior = await sessions.list_turns(
+                session_id,
+                user.id,
+                db,
+                limit=sessions.MAX_CONTEXT_TURNS,
+                newest_first=True,
+            )
+        except sessions.SessionNotFound:
+            raise HTTPException(status_code=404, detail="Session not found") from None
 
-    if body.stream:
-        return _stream_response(
-            session_id,
-            question,
-            user.id,
-            db,
-            history,
-            client_message_id=body.client_message_id,
-        )
+        if body.client_message_id:
+            existing = await sessions.get_turn_by_client_id(
+                session_id, user.id, body.client_message_id, db
+            )
+            if existing is not None:
+                if body.stream:
+                    return _stream_replay(existing)
+                return _turn_dto(existing)
 
-    result = await run_turn(question, user_id=user.id, db=db, history=history)
+        decision = await check_rate_limit(user.id, db)
+        if not decision.allowed:
+            return _rate_limited(decision)
+
+        history = sessions.history_from_turns(list(reversed(prior)))
+        if body.stream:
+            return _stream_response(
+                session_id,
+                question,
+                user.id,
+                history,
+                client_message_id=body.client_message_id,
+            )
+
+    try:
+        result = await _answer_turn(question, user.id, history)
+    except ModelBusy:
+        return _busy()
 
     saved: Optional[Dict[str, Any]] = None
     if result.reason != "error":
@@ -506,7 +574,6 @@ async def send_turn(
             user.id,
             question,
             result,
-            db,
             client_message_id=body.client_message_id,
         )
 
@@ -517,18 +584,21 @@ async def send_turn(
 async def ask(
     body: AskRequest,
     user: AuthUserDTO = Depends(login_required),
-    db: Database = Depends(get_db),
 ):
     """Answer one question with no session and no persistence."""
     _require_chat_enabled()
     _require_chat_config()
-    decision = await check_rate_limit(user.id, db)
-    if not decision.allowed:
-        return _rate_limited(decision.retry_after)
-
     question = body.question.strip()
+    async with _db_connection() as db:
+        decision = await check_rate_limit(user.id, db)
+    if not decision.allowed:
+        return _rate_limited(decision)
+    history = body.history_dicts()
     if body.stream:
-        return _stream_response(None, question, user.id, db, body.history)
+        return _stream_response(None, question, user.id, history)
 
-    result = await run_turn(question, user_id=user.id, db=db, history=body.history)
+    try:
+        result = await _answer_turn(question, user.id, history)
+    except ModelBusy:
+        return _busy()
     return _from_result(result, question)

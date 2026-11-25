@@ -104,8 +104,10 @@ def _gate_for_top(
 ) -> GateDecision:
     dense = top.vector_score
     if dense is None:
-        # The vector arm reported no score. Don't reject a usable result on a
-        # missing diagnostic; retrieval health is reported separately.
+        # The vector arm ranked this passage but reported no score. Don't
+        # reject a usable result on a missing diagnostic; retrieval health is
+        # reported separately. (A passage the vector arm never ranked is
+        # handled in gate_decision.)
         return GateDecision(
             allow=True,
             reason="dense_score_missing",
@@ -156,7 +158,22 @@ def gate_decision(
             coverage=0.0,
             dense_threshold=cfg.dense_threshold,
         )
-    return _gate_for_top(results[0], question, cfg)
+    top = results[0]
+    if top.vector_rank is None and top.vector_score is None:
+        # Keyword search alone put this passage first; the vector arm did not
+        # rank it at all, so it carries no semantic evidence. Judge the turn by
+        # the strongest passage the vector arm did score, if there is one.
+        scored = [result for result in results if result.vector_score is not None]
+        if not scored:
+            return GateDecision(
+                allow=False,
+                reason="keyword_only",
+                dense_top1=None,
+                coverage=lexical_coverage(question, top.node.get_content() or ""),
+                dense_threshold=cfg.dense_threshold,
+            )
+        top = max(scored, key=lambda result: result.vector_score)
+    return _gate_for_top(top, question, cfg)
 
 
 def is_low_confidence(

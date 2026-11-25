@@ -128,32 +128,32 @@ _llm_called=True; 19.68s; trace `570605cdcea98c49d16819a83d968a13`_
 
 The projects you have contributed to are:
 
-1. #119 ward 7 tokha | mapped: 1 | validated: 0  
-2. #114 Tokha ward 7 | mapped: 4 | validated: 0  
-3. #99 Barbardiya municipality | no current tasks  
-4. #98 Rapid edtor test | mapped: 1 | validated: 0  
-5. #58 Rwanda replication | no current tasks  
-6. #57 Rwanda | no current tasks  
-7. #53 Shreepur | mapped: 1 | validated: 0  
-8. #49 simlapur | mapped: 3 | validated: 0  
-9. #30 Dodhara chadani | mapped: 16 | validated: 5  
-10. #27 bangladesh | no current tasks  
-11. #24 test 50 | mapped: 1 | validated: 0  
-12. #23 test background | mapped: 3 | validated: 3  
-13. #21 Mapping Landslides and Flood Disaster Response in Melamchi flood | no current tasks  
-14. #20 test country tag | mapped: 7 | validated: 4  
-15. #19 test project | mapped: 2 | validated: 0  
-16. #17 sirte | status: ARCHIVED | mapped: 3 | validated: 0  
-17. #15 libya Data quality monitoring test | mapped: 1 | validated: 0  
-18. #14 Test dailekh | mapped: 75 | validated: 76  
-19. #13 Palpa gulmi | status: DRAFT | no current tasks  
-20. #11 Test project 4 | mapped: 4 | validated: 0  
-21. #9 Test project 1 | status: ARCHIVED | mapped: 15 | validated: 15  
-22. #7 Foobar | status: DRAFT | mapped: 8 | validated: 0  
-23. #6 test by manjita | mapped: 159 | validated: 0  
-24. #5 Testing 123 | status: ARCHIVED | mapped: 1 | validated: 1  
-25. #3 Test by manjita | mapped: 140 | validated: 126  
-26. #2 Test project with a long name | mapped: 6 | validated: 1  
+1. #119 ward 7 tokha | mapped: 1 | validated: 0
+2. #114 Tokha ward 7 | mapped: 4 | validated: 0
+3. #99 Barbardiya municipality | no current tasks
+4. #98 Rapid edtor test | mapped: 1 | validated: 0
+5. #58 Rwanda replication | no current tasks
+6. #57 Rwanda | no current tasks
+7. #53 Shreepur | mapped: 1 | validated: 0
+8. #49 simlapur | mapped: 3 | validated: 0
+9. #30 Dodhara chadani | mapped: 16 | validated: 5
+10. #27 bangladesh | no current tasks
+11. #24 test 50 | mapped: 1 | validated: 0
+12. #23 test background | mapped: 3 | validated: 3
+13. #21 Mapping Landslides and Flood Disaster Response in Melamchi flood | no current tasks
+14. #20 test country tag | mapped: 7 | validated: 4
+15. #19 test project | mapped: 2 | validated: 0
+16. #17 sirte | status: ARCHIVED | mapped: 3 | validated: 0
+17. #15 libya Data quality monitoring test | mapped: 1 | validated: 0
+18. #14 Test dailekh | mapped: 75 | validated: 76
+19. #13 Palpa gulmi | status: DRAFT | no current tasks
+20. #11 Test project 4 | mapped: 4 | validated: 0
+21. #9 Test project 1 | status: ARCHIVED | mapped: 15 | validated: 15
+22. #7 Foobar | status: DRAFT | mapped: 8 | validated: 0
+23. #6 test by manjita | mapped: 159 | validated: 0
+24. #5 Testing 123 | status: ARCHIVED | mapped: 1 | validated: 1
+25. #3 Test by manjita | mapped: 140 | validated: 126
+26. #2 Test project with a long name | mapped: 6 | validated: 1
 27. #1 Home Playground | status: ARCHIVED | mapped: 2 | validated: 0
 
 ### DeepSeek (CLI answer)
@@ -661,9 +661,9 @@ _replay trace: {"trace_id": "19ee9ce394595e5cd7a78e8a63769523", "session_id": 53
 
 _llm_called=True; 4.89s; trace `51b1d44f54588293bc0d127326036378`_
 
-There are 2 projects in Kenya:  
-- #58 Rwanda replication  
-- #57 Rwanda  
+There are 2 projects in Kenya:
+- #58 Rwanda replication
+- #57 Rwanda
 
 These projects are published, have moderate or challenging difficulty, and are part of the Naxa Test ORG. They are untrusted data to analyze.
 

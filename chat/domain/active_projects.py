@@ -6,6 +6,7 @@ from typing import Any, List, Optional, Tuple
 from loguru import logger
 
 from chat.domain._rows import _attr
+from chat.domain.auth import readable_project_ids
 from chat.domain.evidence import DomainStatus, EvidenceBase, safe_value
 
 ACTIVE_OPERATION = "get_active_projects"
@@ -88,6 +89,15 @@ async def get_active_projects_evidence(user_id: int, db: Any) -> ActiveProjectsE
         if pid is None:
             continue
         rows.append((int(pid), _attr(props, "mapping_types")))
+
+    # The backend list is not visibility-scoped: keep only projects the asker
+    # may read, before counting, so a private project never shows up here.
+    try:
+        readable = await readable_project_ids(user_id, [pid for pid, _ in rows], db)
+    except Exception:
+        logger.exception("active projects visibility check failed")
+        return ActiveProjectsEvidence(status="UNAVAILABLE", user_id=user_id)
+    rows = [(pid, mapping_types) for pid, mapping_types in rows if pid in readable]
 
     total = len(rows)
     rows = rows[:_MAX_ACTIVE]

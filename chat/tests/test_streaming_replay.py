@@ -4,10 +4,19 @@ import pytest
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 
-from backend.db import get_db
 from backend.models.dtos.user_dto import AuthUserDTO
 from backend.services.users.authentication_service import login_required
 from chat import api as chat_api
+
+
+class _FakeConnection:
+    """Stands in for ``_db_connection()``; the session calls are patched."""
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc_info):
+        return None
 
 
 class _Session:
@@ -41,11 +50,7 @@ def _app() -> FastAPI:
     async def fake_user() -> AuthUserDTO:
         return AuthUserDTO(id=7)
 
-    def fake_db():
-        return object()
-
     app.dependency_overrides[login_required] = fake_user
-    app.dependency_overrides[get_db] = fake_db
     return app
 
 
@@ -66,6 +71,7 @@ async def test_streaming_retry_replays_stored_turn(monkeypatch) -> None:
         chat_api.sessions, "get_turn_by_client_id", fake_get_by_client_id
     )
     monkeypatch.setattr(chat_api, "_require_chat_config", lambda: None)
+    monkeypatch.setattr(chat_api, "_db_connection", _FakeConnection)
 
     transport = ASGITransport(app=_app())
     async with AsyncClient(transport=transport, base_url="http://test") as client:

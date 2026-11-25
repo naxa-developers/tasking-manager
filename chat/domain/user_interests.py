@@ -10,7 +10,7 @@ from chat.domain.evidence import DomainStatus, EvidenceBase, safe_value
 
 INTERESTS_OPERATION = "get_user_interests"
 INTERESTS_PROVENANCE = (
-    "InterestService.compute_contributions_rate + InterestService.get_all_interests"
+    "InterestService.compute_contributions_rate + InterestService.get_user_interests"
 )
 
 _MAX_RATES = 10
@@ -19,7 +19,8 @@ _MAX_INTERESTS = 20
 
 @dataclass(frozen=True)
 class UserInterestsEvidence(EvidenceBase):
-    """The asker's interest mix, weighted by their contributed projects."""
+    """The asker's interest mix, weighted by their contributed projects, and
+    the interests they selected in their profile."""
 
     status: DomainStatus
     user_id: int
@@ -58,7 +59,7 @@ class UserInterestsEvidence(EvidenceBase):
             )
         if self.interests:
             shown = self.interests[:_MAX_INTERESTS]
-            label = "interests"
+            label = "selected_interests"
             if self.interests_total is not None and self.interests_total > len(shown):
                 label += f" (showing {len(shown)} of {self.interests_total})"
             else:
@@ -69,7 +70,7 @@ class UserInterestsEvidence(EvidenceBase):
                 for position, name in enumerate(shown, start=1)
             )
         elif self.interests_total == 0:
-            lines.append("interests: none")
+            lines.append("selected_interests: none")
         return lines
 
 
@@ -88,18 +89,19 @@ async def get_user_interests_evidence(user_id: int, db: Any) -> UserInterestsEvi
         logger.exception(f"user {user_id} interest rates fetch failed")
         return UserInterestsEvidence(status="UNAVAILABLE", user_id=user_id)
 
+    # The interests this user selected, not the site-wide interest catalogue.
     interests: Tuple[str, ...] = ()
     interests_ok = False
     try:
-        all_dto = await InterestService.get_all_interests(db)
+        user_dto = await InterestService.get_user_interests(user_id, db)
         interests = tuple(
             str(_attr(row, "name"))
-            for row in (_attr(all_dto, "interests") or [])
+            for row in (_attr(user_dto, "interests") or [])
             if _attr(row, "name")
         )
         interests_ok = True
     except Exception:
-        logger.exception(f"user {user_id} interests catalog fetch failed")
+        logger.exception(f"user {user_id} selected interests fetch failed")
 
     return UserInterestsEvidence(
         status="OK",

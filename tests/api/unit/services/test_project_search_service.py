@@ -1,8 +1,45 @@
+from datetime import date
+
 import pytest
 from backend.models.dtos.project_dto import ProjectSearchDTO
 from backend.models.postgis.statuses import ProjectDifficulty, ProjectStatus
 from backend.services.project_search_service import ProjectSearchService
 from tests.api.helpers.test_helpers import create_canned_project
+
+
+class _CapturingDb:
+    """Records the queries a search runs; returns no rows."""
+
+    def __init__(self):
+        self.calls = []
+
+    async def fetch_val(self, query, values=None):
+        self.calls.append((query, values))
+        return 0
+
+    async def fetch_all(self, query, values=None):
+        self.calls.append((query, values))
+        return []
+
+
+@pytest.mark.anyio
+async def test_due_date_window_bounds_both_ends():
+    db = _CapturingDb()
+    search_dto = ProjectSearchDTO(
+        page=1,
+        omit_map_results=True,
+        due_date_gte="2026-11-25",
+        due_date_lte="2026-12-09",
+    )
+
+    await ProjectSearchService._filter_projects(search_dto, None, db)
+
+    assert db.calls  # the count query and the page query
+    for query, values in db.calls:
+        assert "p.due_date >= :due_date_gte" in query
+        assert "p.due_date <= :due_date_lte" in query
+        assert values["due_date_gte"] == date(2026, 11, 25)
+        assert values["due_date_lte"] == date(2026, 12, 9)
 
 
 @pytest.mark.anyio

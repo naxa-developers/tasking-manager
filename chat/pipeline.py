@@ -246,8 +246,7 @@ async def prepare_turn(
         citations=citations,
         candidate_count=kb_response.candidate_count,
         history=history_list,
-        degraded=decision.degraded
-        or (decision.route == "BOTH" and not kb_ok),
+        degraded=decision.degraded or (decision.route == "BOTH" and not kb_ok),
     )
 
 
@@ -272,16 +271,10 @@ def _turn(
     )
 
 
-async def run_turn(
-    question: str,
-    *,
-    user_id: Optional[int] = None,
-    db: Any = None,
-    history: Optional[Sequence[Dict[str, str]]] = None,
-    generator: Optional[Generator] = None,
+async def answer_prepared(
+    prepared: Prepared, *, generator: Optional[Generator] = None
 ) -> Turn:
-    """Run one turn end to end and return the finished answer."""
-    prepared = await prepare_turn(question, user_id=user_id, db=db, history=history)
+    """Generate the answer for a prepared turn; needs no database connection."""
     if prepared.canned is not None:
         return _turn(prepared, prepared.canned)
 
@@ -304,6 +297,19 @@ async def run_turn(
     return _turn(prepared, result.text, model=result.model)
 
 
+async def run_turn(
+    question: str,
+    *,
+    user_id: Optional[int] = None,
+    db: Any = None,
+    history: Optional[Sequence[Dict[str, str]]] = None,
+    generator: Optional[Generator] = None,
+) -> Turn:
+    """Run one turn end to end and return the finished answer."""
+    prepared = await prepare_turn(question, user_id=user_id, db=db, history=history)
+    return await answer_prepared(prepared, generator=generator)
+
+
 async def stream_turn(
     question: str,
     *,
@@ -314,7 +320,14 @@ async def stream_turn(
 ) -> AsyncIterator[StreamEvent]:
     """Run one turn, yielding deltas and then the finished turn."""
     prepared = await prepare_turn(question, user_id=user_id, db=db, history=history)
+    async for event in stream_prepared(prepared, generator=generator):
+        yield event
 
+
+async def stream_prepared(
+    prepared: Prepared, *, generator: Optional[Generator] = None
+) -> AsyncIterator[StreamEvent]:
+    """Stream the answer for a prepared turn; needs no database connection."""
     if prepared.canned is not None:
         yield Delta(prepared.canned)
         yield Finished(_turn(prepared, prepared.canned))

@@ -41,8 +41,12 @@ class _Generator:
 
 
 def _response() -> RetrievalResponse:
+    # A strong passage the vector arm ranked, so the relevance gate lets it in.
     return RetrievalResponse(
-        results=[ScoredNode(node=_Node())], candidate_count=1, mode="hybrid", query="q"
+        results=[ScoredNode(node=_Node(), vector_rank=1, vector_score=0.9)],
+        candidate_count=1,
+        mode="hybrid",
+        query="q",
     )
 
 

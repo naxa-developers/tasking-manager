@@ -27,7 +27,11 @@ class AnnotationEntry:
 
 @dataclass(frozen=True)
 class ProjectAnnotationsEvidence(EvidenceBase):
-    """Task annotations (issues flagged on tasks) for one project."""
+    """Machine-generated task annotations for one project.
+
+    External tools attach these through the annotations API. They are not the
+    issues validators flag; those are in ``project_mapping_issues``.
+    """
 
     status: DomainStatus
     project_id: int

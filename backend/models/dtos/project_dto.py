@@ -385,6 +385,7 @@ class ProjectSearchDTO(BaseModel):
     created_lte: Optional[str] = None
     created_gte: Optional[str] = None
     due_date_lte: Optional[str] = None
+    due_date_gte: Optional[str] = None
     partner_id: Optional[int] = None
     partnership_from: Optional[str] = None
     partnership_to: Optional[str] = None

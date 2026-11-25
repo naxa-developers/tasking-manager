@@ -17,6 +17,11 @@ question
 canned copy. A `BOTH` turn whose KB arm fails the gate can still answer from
 the domain evidence.
 
+The gate judges the top fused passage by its dense (vector) score. When keyword
+search alone put a passage first, so the vector arm never ranked it, the gate
+uses the strongest passage the vector arm did score instead, and rejects the turn
+(`keyword_only`) when there is none. Keyword overlap alone never opens the gate.
+
 A **turn** is one question and its answer, stored as a single row and exchanged
 as a single object. A session is a list of turns — not a stream of role-tagged
 messages.
@@ -35,7 +40,7 @@ messages.
 | `rate_limit.py` | per-user fixed window in Postgres |
 | `domain/registry.py` | **the** op catalogue: one record per operation |
 | `domain/dispatch.py` | runs selected ops with per-op timeout, merges evidence |
-| `domain/*.py` | 31 read-only operation handlers |
+| `domain/*.py` | 32 read-only operation handlers |
 | `api.py` | `/rag` routes: sessions, turns, one-shot |
 | `cli.py` | `python -m chat.cli "question"` |
 | `smoke.py` | `python -m chat.smoke --user-id … --project …` |
@@ -70,11 +75,20 @@ now counts turns; the API exposes it as `turn_count`.
 | DELETE | `/rag/sessions/{id}` | delete, cascading turns |
 | GET | `/rag/sessions/{id}/turns` | the conversation as turns |
 | POST | `/rag/sessions/{id}/turns` | **send a turn** (`"stream": true` for SSE) |
-| POST | `/rag/ask` | stateless one-shot, no persistence (`"stream"` supported) |
+| POST | `/rag/ask` | stateless one-shot, no persistence (`"stream"` supported); optional `history` of at most 16 `user`/`assistant` messages of 8,000 characters each (422 otherwise) |
 
 Rate limiting is per user, `RAG_CHAT_RATE_LIMIT` turns per
 `RAG_CHAT_RATE_WINDOW_SECONDS`, counted in `rag_rate_limits` so workers share one
-window. It fails open: a counter-store error allows the turn.
+window. It fails closed: when the counter store errors, the turn is refused with
+503 (`SubCode: RAGUnavailable`) and a short `Retry-After`; going over the limit is
+429 (`SubCode: RAGRateLimited`).
+
+Model concurrency is capped per worker (`chat/concurrency.py`): at most
+`RAG_MAX_CONCURRENT_TURNS` turns route and generate at once. A turn waits up to
+`RAG_TURN_QUEUE_SECONDS` for a free slot, then gets 503 (`SubCode: RAGBusy`), or
+an SSE `error` event when streaming. The cap is per process, so the
+deployment-wide ceiling is the number of uvicorn workers times the cap; size it
+to the model server's parallel slots.
 
 ### Streaming
 
@@ -99,6 +113,15 @@ some text was sent finishes with that partial text marked incomplete.
 arrived, or a low-confidence turn is emitted as a single `data: {"delta": …}`
 followed by `meta` and `done`. The client needs one code path whether or not the
 model was called.
+
+### Database connections
+
+The turn routes (`POST /rag/sessions/{id}/turns`, `POST /rag/ask`) take no
+request-scoped connection. One pooled connection covers the session checks, rate
+limit, routing and evidence fetch (`prepare_turn`) and is released before the
+model generates (`answer_prepared` / `stream_prepared`); the turn is then saved on
+a fresh short-lived connection. A slow answer therefore never pins one of the
+worker's `DB_MAX_CONNECTIONS`.
 
 ### Mounting
 
@@ -237,12 +260,16 @@ pipeline API and fail at import; see "After consolidation" below.
 | `RAG_PROMPT_TOKEN_BUDGET` | 11776 | generation prompt budget (set for a 16k context) |
 | `RAG_HISTORY_MAX_TURNS` | 6 | prior turns fitted into the generation prompt |
 | `RAG_DOMAIN_TIMEOUT` | 5 | per-operation seconds |
+| `RAG_STATS_CACHE_TTL` | 30 | seconds per-project task counts are reused (0 disables) |
+| `RAG_GLOBAL_STATS_CACHE_TTL` | 600 | seconds site-wide counts are reused per worker (0 disables) |
 | `RAG_CHUNKS_PATH` | `chat/data/chunks.json` | KB chunk build |
 | `RAG_ROUTER_MODEL` | generation model | set only to route with a different model |
 | `RAG_GENERATION_EXTRA_BODY` | `{}` | provider body for generation, e.g. `{"chat_template_kwargs":{"enable_thinking":false}}` |
 | `RAG_ROUTER_EXTRA_BODY` | `{}` | same for the routing call |
 | `RAG_CHAT_RATE_LIMIT` | 20 | turns per user per window (0 disables) |
 | `RAG_CHAT_RATE_WINDOW_SECONDS` | 60 | window length |
+| `RAG_MAX_CONCURRENT_TURNS` | 2 | turns routed and generated at once, per worker |
+| `RAG_TURN_QUEUE_SECONDS` | 30 | wait for a free slot before answering busy (503) |
 | `RAG_READY_CACHE_TTL` | 30 | seconds a provider probe result is reused |
 | `RAG_READY_REQUIRE_PROBE` | off | fail readiness when a provider has no api_base |
 

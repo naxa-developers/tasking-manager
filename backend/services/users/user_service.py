@@ -3,6 +3,7 @@ import datetime
 from typing import List, Optional
 
 from databases import Database
+from fastapi.concurrency import run_in_threadpool
 from loguru import logger
 from sqlalchemy import and_, desc, distinct, func, insert, select
 from httpx import AsyncClient
@@ -1031,7 +1032,8 @@ class UserService:
         :raises UserServiceError, NotFound
         """
         user = await UserService.get_user_by_username(username, db)
-        osm_dto = OSMService.get_osm_details_for_user(user.id)
+        # The OSM client is blocking: keep the round trip off the event loop.
+        osm_dto = await run_in_threadpool(OSMService.get_osm_details_for_user, user.id)
         return osm_dto
 
     @staticmethod

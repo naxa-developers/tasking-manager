@@ -82,8 +82,14 @@ OPS: Tuple[Op, ...] = (
         _loader("project_tasks", "get_project_tasks_evidence"),
     ),
     Op(
+        "project_mapping_issues",
+        "Mapping issues validators flagged on one project's tasks.",
+        "project",
+        _loader("project_mapping_issues", "get_project_mapping_issues_evidence"),
+    ),
+    Op(
         "project_annotations",
-        "Flagged task issues on one project.",
+        "Machine-generated task annotations from external tools on one project.",
         "project",
         _loader("project_annotations", "get_project_annotations_evidence"),
     ),

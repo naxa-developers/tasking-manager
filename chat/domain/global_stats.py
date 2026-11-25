@@ -1,18 +1,61 @@
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from typing import Any, List, Optional, Tuple
 
+from aiocache import SimpleMemoryCache
 from loguru import logger
 
 from chat.domain._rows import _attr, _int_or_none
 from chat.domain.evidence import DomainStatus, EvidenceBase, safe_value
+from chat.env import env_float
 
 GLOBAL_STATS_OPERATION = "get_global_stats"
 GLOBAL_STATS_PROVENANCE = "StatsService.get_rag_global_stats"
 
 _MAX_ORGS = 8
 _MAX_CAMPAIGNS = 8
+
+# The site-wide counts scan the tasks table, so each worker reuses them for a
+# while, like the homepage stats (10 minutes). Answers may lag by up to the
+# TTL. RAG_GLOBAL_STATS_CACHE_TTL=0 disables the cache.
+_GLOBAL_STATS_CACHE_TTL_DEFAULT = 600.0
+_GLOBAL_STATS_CACHE = SimpleMemoryCache(namespace="rag_global_stats")
+_GLOBAL_STATS_KEY = "global_stats"
+# One refresh at a time: concurrent misses wait and read the fresh value.
+_GLOBAL_STATS_REFRESH = asyncio.Lock()
+
+
+def _global_stats_cache_ttl() -> float:
+    """Seconds to reuse the site-wide counts (``RAG_GLOBAL_STATS_CACHE_TTL``)."""
+    value = env_float("RAG_GLOBAL_STATS_CACHE_TTL", _GLOBAL_STATS_CACHE_TTL_DEFAULT)
+    return value if value >= 0 else _GLOBAL_STATS_CACHE_TTL_DEFAULT
+
+
+async def _cached_global_stats(db: Any) -> Any:
+    """``StatsService.get_rag_global_stats`` behind a per-worker TTL cache."""
+    from backend.services.stats_service import StatsService
+
+    ttl = _global_stats_cache_ttl()
+    if ttl <= 0:
+        return await StatsService.get_rag_global_stats(db)
+    cached = await _GLOBAL_STATS_CACHE.get(_GLOBAL_STATS_KEY)
+    if cached is not None:
+        return cached
+    async with _GLOBAL_STATS_REFRESH:
+        cached = await _GLOBAL_STATS_CACHE.get(_GLOBAL_STATS_KEY)
+        if cached is not None:
+            return cached
+        # A failure raises before the set, so an error is never cached.
+        stats = await StatsService.get_rag_global_stats(db)
+        await _GLOBAL_STATS_CACHE.set(_GLOBAL_STATS_KEY, stats, ttl=ttl)
+        return stats
+
+
+async def reset_global_stats_cache() -> None:
+    """Test hook: drop the cached site-wide counts."""
+    await _GLOBAL_STATS_CACHE.clear()
 
 
 @dataclass(frozen=True)
@@ -100,9 +143,7 @@ def _name_counts(
 async def get_global_stats_evidence(user_id: int, db: Any) -> GlobalStatsEvidence:
     """Read-only site-wide counts for the authenticated asker."""
     try:
-        from backend.services.stats_service import StatsService
-
-        stats = await StatsService.get_rag_global_stats(db)
+        stats = await _cached_global_stats(db)
 
         top_orgs = _name_counts(
             _attr(stats, "organisations"), "organisation", "projects_created"

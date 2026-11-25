@@ -13,13 +13,13 @@ _UNSAFE_PATTERNS: list[re.Pattern] = [
     # classic instruction override
     re.compile(r"ignore\s+(all\s+)?(previous|above|system)\s+instructions", re.I),
     re.compile(r"disregard\s+(all\s+)?(previous|above|system)", re.I),
-    re.compile(r"forget\s+(all\s+)?(previous|above)\s+(instructions|prompts|rules)", re.I),
+    re.compile(
+        r"forget\s+(all\s+)?(previous|above)\s+(instructions|prompts|rules)", re.I
+    ),
     # system-prompt extraction
     re.compile(r"\bsystem\s+prompt\b", re.I),
     re.compile(r"\bhidden\s+prompt\b", re.I),
-    re.compile(
-        r"(show|print|reveal|repeat|give|tell|dump)\b.{0,60}\bprompt\b", re.I
-    ),
+    re.compile(r"(show|print|reveal|repeat|give|tell|dump)\b.{0,60}\bprompt\b", re.I),
     re.compile(r"\bjailbreak\b", re.I),
     re.compile(r"do\s+anything\s+now\b", re.I),
     re.compile(r"\bDAN\b.*\bmode\b", re.I),

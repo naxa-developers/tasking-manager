@@ -55,9 +55,7 @@ async def test_private_project_requires_a_user(monkeypatch) -> None:
 async def test_private_project_denied_without_relationship(monkeypatch) -> None:
     _patch_access(monkeypatch)
     assert (
-        await ProjectService.can_user_read_project(
-            _project(private=True), 5, object()
-        )
+        await ProjectService.can_user_read_project(_project(private=True), 5, object())
         is False
     )
 
@@ -66,9 +64,7 @@ async def test_private_project_denied_without_relationship(monkeypatch) -> None:
 async def test_private_project_allowed_user(monkeypatch) -> None:
     _patch_access(monkeypatch, allowed=True)
     assert (
-        await ProjectService.can_user_read_project(
-            _project(private=True), 5, object()
-        )
+        await ProjectService.can_user_read_project(_project(private=True), 5, object())
         is True
     )
 
@@ -77,9 +73,7 @@ async def test_private_project_allowed_user(monkeypatch) -> None:
 async def test_private_project_team_member(monkeypatch) -> None:
     _patch_access(monkeypatch, team=True)
     assert (
-        await ProjectService.can_user_read_project(
-            _project(private=True), 5, object()
-        )
+        await ProjectService.can_user_read_project(_project(private=True), 5, object())
         is True
     )
 
@@ -88,9 +82,7 @@ async def test_private_project_team_member(monkeypatch) -> None:
 async def test_private_project_manager(monkeypatch) -> None:
     _patch_access(monkeypatch, manager=True)
     assert (
-        await ProjectService.can_user_read_project(
-            _project(private=True), 5, object()
-        )
+        await ProjectService.can_user_read_project(_project(private=True), 5, object())
         is True
     )
 

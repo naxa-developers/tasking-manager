@@ -86,9 +86,7 @@ async def _run(
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    parser = argparse.ArgumentParser(
-        description="Ask one question from the terminal."
-    )
+    parser = argparse.ArgumentParser(description="Ask one question from the terminal.")
     parser.add_argument("question", help="Question to ask")
     parser.add_argument(
         "--user-id", type=int, default=None, help="Authenticated user id"

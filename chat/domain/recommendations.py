@@ -5,7 +5,8 @@ from typing import Any, List, Tuple
 
 from loguru import logger
 
-from chat.domain._rows import _attr
+from chat.domain._rows import _attr, _int_or_none
+from chat.domain.auth import readable_project_ids
 from chat.domain.evidence import DomainStatus, EvidenceBase
 from chat.domain.project_entries import (
     ProjectEntry,
@@ -69,12 +70,20 @@ async def get_user_recommendation_evidence(
             return UserRecommendationEvidence(status="NOT_FOUND", user_id=user_id)
 
         results = await UserService.get_recommended_projects(str(username), "en", db)
-        # The backend recommender is not visibility-scoped: never surface
-        # non-published projects through chat.
-        entries = tuple(
-            entry_from_dto(dto)
+        # The backend recommender is not visibility-scoped: keep only published
+        # projects the asker may read. Private projects are published too.
+        published = [
+            dto
             for dto in (_attr(results, "results") or [])
             if _attr(dto, "status") == "PUBLISHED"
+        ]
+        readable = await readable_project_ids(
+            user_id, [_attr(dto, "project_id") for dto in published], db
+        )
+        entries = tuple(
+            entry_from_dto(dto)
+            for dto in published
+            if _int_or_none(_attr(dto, "project_id")) in readable
         )[:_RESULT_LIMIT]
         return UserRecommendationEvidence(
             status="OK", user_id=user_id, projects=entries

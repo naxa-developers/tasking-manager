@@ -28,8 +28,13 @@ class _FakeNode:
 
 
 def _response(count: int = 1) -> RetrievalResponse:
+    # Strong passages the vector arm ranked, so the relevance gate lets them in.
     results = [
-        ScoredNode(node=_FakeNode(f"n{i}", f"passage {i} about validation"))
+        ScoredNode(
+            node=_FakeNode(f"n{i}", f"passage {i} about validation"),
+            vector_rank=i + 1,
+            vector_score=0.9,
+        )
         for i in range(count)
     ]
     return RetrievalResponse(
@@ -37,7 +42,9 @@ def _response(count: int = 1) -> RetrievalResponse:
     )
 
 
-def _scored_response(score, text: str = "passage about validation") -> RetrievalResponse:
+def _scored_response(
+    score, text: str = "passage about validation"
+) -> RetrievalResponse:
     return RetrievalResponse(
         results=[ScoredNode(node=_FakeNode("n1", text), vector_score=score)],
         candidate_count=1,

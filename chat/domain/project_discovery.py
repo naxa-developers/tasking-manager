@@ -136,9 +136,11 @@ def _build_search_dto(
     )
     if filters.get("expiring_days"):
         days = _expiring_days(filters)
-        search.due_date_lte = (
-            datetime.date.today() + datetime.timedelta(days=days)
-        ).isoformat()
+        today = datetime.date.today()
+        # Due from today on: a project already past its due date has expired,
+        # it is not "expiring soon".
+        search.due_date_gte = today.isoformat()
+        search.due_date_lte = (today + datetime.timedelta(days=days)).isoformat()
         search.order_by = "due_date"
         search.order_by_type = "ASC"
     if filters.get("short_on_mappers"):

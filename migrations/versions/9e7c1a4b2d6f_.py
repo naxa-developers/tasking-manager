@@ -47,9 +47,7 @@ def upgrade():
         sa.Column("session_id", sa.BigInteger(), nullable=False),
         sa.Column("role", sa.String(length=16), nullable=False),
         sa.Column("content", sa.Text(), nullable=False),
-        sa.Column(
-            "citations", postgresql.JSONB(astext_type=sa.Text()), nullable=True
-        ),
+        sa.Column("citations", postgresql.JSONB(astext_type=sa.Text()), nullable=True),
         sa.Column("model", sa.String(length=64), nullable=True),
         sa.Column("candidate_count", sa.Integer(), nullable=True),
         sa.Column("created_at", sa.DateTime(), nullable=False),

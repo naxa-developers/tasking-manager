@@ -8,6 +8,9 @@ from backend.config import settings
 from backend.models.dtos.user_dto import UserOSMDTO
 import httpx
 
+# Seconds to wait on the OSM API, so a slow OSM cannot hold a worker forever.
+OSM_REQUEST_TIMEOUT_SECONDS = 10
+
 
 class OSMServiceError(Exception):
     """Custom Exception to notify callers an error occurred when in the User Service"""
@@ -65,12 +68,18 @@ class OSMService:
     @staticmethod
     def get_osm_details_for_user(user_id: int) -> UserOSMDTO:
         """
-        Gets OSM details for the user from OSM API
+        Gets OSM details for the user from OSM API.
+        Blocking: async callers must run it in a worker thread.
         :param user_id: user_id in scope
         :raises OSMServiceError
         """
         osm_user_details_url = f"{settings.OSM_SERVER_URL}/api/0.6/user/{user_id}.json"
-        response = requests.get(osm_user_details_url)
+        try:
+            response = requests.get(
+                osm_user_details_url, timeout=OSM_REQUEST_TIMEOUT_SECONDS
+            )
+        except requests.RequestException as e:
+            raise OSMServiceError(f"Could not reach OSM: {type(e).__name__}")
 
         if response.status_code == 410:
             raise OSMServiceError("User no longer exists on OSM")

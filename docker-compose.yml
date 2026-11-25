@@ -90,7 +90,7 @@ services:
       target: ${TARGET_TAG:-debug}
       dockerfile: ./scripts/docker/Dockerfile
     entrypoint: ["alembic", "-c", "migrations/alembic.ini", "upgrade", "head"]
-    depends_on: 
+    depends_on:
       tm-db:
         condition: service_healthy
     env_file:

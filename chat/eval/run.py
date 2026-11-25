@@ -195,9 +195,11 @@ def _summarise_kb(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
             4,
         ),
         "retrieval_mrr": round(
-            statistics.mean([r["retrieval_rr"] for r in retrieval_rows])
-            if retrieval_rows
-            else 0.0,
+            (
+                statistics.mean([r["retrieval_rr"] for r in retrieval_rows])
+                if retrieval_rows
+                else 0.0
+            ),
             4,
         ),
         "latency_mean_s": round(
@@ -369,14 +371,16 @@ async def run_refusal(args) -> Dict[str, Any]:
         for index, case in enumerate(cases, start=1):
             started = time.monotonic()
             try:
-                turn = await run_turn(
-                    case["question"], user_id=args.user_id, db=db
-                )
+                turn = await run_turn(case["question"], user_id=args.user_id, db=db)
                 route, reason = turn.route, turn.reason
                 canned = turn.model is None
                 answer, model = turn.answer, turn.model
             except Exception as error:  # noqa: BLE001
-                route, reason, canned = "ERROR", f"exception:{type(error).__name__}", False
+                route, reason, canned = (
+                    "ERROR",
+                    f"exception:{type(error).__name__}",
+                    False,
+                )
                 answer, model = "", None
             elapsed = time.monotonic() - started
             metrics = {
@@ -464,8 +468,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 0
 
     configure(
-        args.model, args.api_base, args.router_model,
-        api_key=args.api_key, thinking_off=args.thinking_off,
+        args.model,
+        args.api_base,
+        args.router_model,
+        api_key=args.api_key,
+        thinking_off=args.thinking_off,
     )
     started = time.monotonic()
     result = asyncio.run(
