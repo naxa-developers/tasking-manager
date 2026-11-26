@@ -9,7 +9,7 @@ def _evidence(**overrides) -> UserContributionEvidence:
         user_id=7,
         tasks_mapped=518,
         tasks_validated=254,
-        tasks_invalidated=65,
+        invalidations_made=65,
         total_hours=225.0,
         contributed_projects_total=27,
     )
@@ -24,7 +24,7 @@ def test_total_is_the_sum_of_the_recorded_actions() -> None:
 def test_total_follows_the_parts() -> None:
     assert (
         _evidence(
-            tasks_mapped=10, tasks_validated=0, tasks_invalidated=0
+            tasks_mapped=10, tasks_validated=0, invalidations_made=0
         ).contributions_total
         == 10
     )
@@ -32,13 +32,13 @@ def test_total_follows_the_parts() -> None:
 
 def test_total_is_none_when_nothing_is_known() -> None:
     evidence = _evidence(
-        tasks_mapped=None, tasks_validated=None, tasks_invalidated=None
+        tasks_mapped=None, tasks_validated=None, invalidations_made=None
     )
     assert evidence.contributions_total is None
 
 
 def test_total_ignores_unknown_parts() -> None:
-    evidence = _evidence(tasks_mapped=12, tasks_validated=None, tasks_invalidated=None)
+    evidence = _evidence(tasks_mapped=12, tasks_validated=None, invalidations_made=None)
     assert evidence.contributions_total == 12
 
 
@@ -52,7 +52,10 @@ def test_total_is_rendered_before_hours() -> None:
 
 def test_breakdown_is_rendered_next_to_the_total() -> None:
     block = _evidence().to_prompt_block()
-    assert "contributions_breakdown: 518 mapped, 254 validated, 65 invalidated" in block
+    assert (
+        "contributions_breakdown: 518 mapped, 254 validated, 65 invalidations you made"
+        in block
+    )
 
 
 def test_hours_are_still_present_for_time_questions() -> None:

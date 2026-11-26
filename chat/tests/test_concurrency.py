@@ -19,7 +19,7 @@ def one_slot(monkeypatch):
     monkeypatch.setenv("RAG_TURN_QUEUE_SECONDS", "0")
 
 
-@pytest.mark.asyncio
+@pytest.mark.anyio
 async def test_waiting_turn_takes_the_freed_slot(monkeypatch) -> None:
     monkeypatch.setenv("RAG_MAX_CONCURRENT_TURNS", "1")
     monkeypatch.setenv("RAG_TURN_QUEUE_SECONDS", "5")
@@ -49,7 +49,7 @@ async def test_waiting_turn_takes_the_freed_slot(monkeypatch) -> None:
     assert in_flight() == 0
 
 
-@pytest.mark.asyncio
+@pytest.mark.anyio
 async def test_full_worker_raises_model_busy(one_slot) -> None:
     async with model_slot():
         with pytest.raises(ModelBusy):
@@ -58,7 +58,7 @@ async def test_full_worker_raises_model_busy(one_slot) -> None:
     assert in_flight() == 0
 
 
-@pytest.mark.asyncio
+@pytest.mark.anyio
 async def test_slot_is_released_on_error_and_on_cancellation(one_slot) -> None:
     with pytest.raises(RuntimeError):
         async with model_slot():
@@ -100,7 +100,7 @@ def _app() -> FastAPI:
     return app
 
 
-@pytest.mark.asyncio
+@pytest.mark.anyio
 async def test_busy_worker_answers_503_or_an_sse_error(monkeypatch, one_slot) -> None:
     async def fake_rate_limit(user_id, db):
         return RateLimitDecision(allowed=True, retry_after=0, remaining=1)

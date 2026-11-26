@@ -95,8 +95,9 @@ class ProjectMappingIssuesEvidence(EvidenceBase):
         if not self.issues_total:
             return ["mapping_issues: none recorded by validators"]
         lines = [
-            f"mapping_issues_total: {self.issues_total} issues "
-            f"on {self.tasks_affected or 0} tasks"
+            f"mapping_issues_recorded_by_validators: {self.issues_total} issues "
+            f"on {self.tasks_affected or 0} tasks (history: every validation pass, "
+            "including tasks fixed since)"
         ]
         if self.by_category:
             shown = self.by_category[:_MAX_CATEGORIES]

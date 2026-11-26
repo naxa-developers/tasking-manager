@@ -66,18 +66,19 @@ class OSMService:
         return _gen()
 
     @staticmethod
-    def get_osm_details_for_user(user_id: int) -> UserOSMDTO:
+    def get_osm_details_for_user(
+        user_id: int, timeout: float = OSM_REQUEST_TIMEOUT_SECONDS
+    ) -> UserOSMDTO:
         """
         Gets OSM details for the user from OSM API.
         Blocking: async callers must run it in a worker thread.
         :param user_id: user_id in scope
+        :param timeout: seconds to wait for OSM
         :raises OSMServiceError
         """
         osm_user_details_url = f"{settings.OSM_SERVER_URL}/api/0.6/user/{user_id}.json"
         try:
-            response = requests.get(
-                osm_user_details_url, timeout=OSM_REQUEST_TIMEOUT_SECONDS
-            )
+            response = requests.get(osm_user_details_url, timeout=timeout)
         except requests.RequestException as e:
             raise OSMServiceError(f"Could not reach OSM: {type(e).__name__}")
 

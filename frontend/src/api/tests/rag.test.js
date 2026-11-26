@@ -66,3 +66,23 @@ describe('streamRagSessionChat error rendering', () => {
     expect(onError).toHaveBeenCalledWith('gateway blew up');
   });
 });
+
+describe('createSseParser', () => {
+  it('keeps the event name across network chunks until the blank line', () => {
+    const { createSseParser } = require('../rag');
+    const seen = [];
+    const feed = createSseParser((event, data) => seen.push([event, data]));
+    feed('data: {"delta": "Hel');
+    feed('lo"}\n\nevent: meta\n');
+    feed(
+      'data: {"turn_id": "7", "sources": []}\n\nevent: status\ndata: {"stage": "understanding"}\n\n',
+    );
+    feed('data: {"delta": "!"}\n\n');
+    expect(seen).toEqual([
+      ['message', { delta: 'Hello' }],
+      ['meta', { turn_id: '7', sources: [] }],
+      ['status', { stage: 'understanding' }],
+      ['message', { delta: '!' }],
+    ]);
+  });
+});

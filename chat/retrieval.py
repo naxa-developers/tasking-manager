@@ -12,6 +12,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 from chat.env import env_int
+from chat.retrieval_extras import (
+    expand_keywords,
+    neighbour_key,
+    neighbour_enabled,
+    rerank,
+    rerank_config,
+)
 
 if TYPE_CHECKING:  # annotations only; runtime imports stay lazy (see from_chunks)
     from llama_index.core.schema import TextNode
@@ -46,6 +53,9 @@ class ScoredNode:
     vector_score: Optional[float] = None
     bm25_score: Optional[float] = None
     fused_score: float = 0.0
+    rerank_score: Optional[float] = None
+    # Added as the continuation of the best passage (small-to-big), not ranked.
+    neighbour: bool = False
 
 
 @dataclass
@@ -255,6 +265,12 @@ class Retriever:
         self.vector_store = vector_store
         self.load_error = load_error
         self.vector_error = vector_error
+        # (doc_id, chunk_index) -> node, for small-to-big expansion.
+        self.by_position: Dict[Tuple[str, int], "TextNode"] = {}
+        for node in node_map.values():
+            key = neighbour_key(node.metadata or {})
+            if key is not None:
+                self.by_position[key] = node
 
     @classmethod
     def from_chunks(cls, path: Path = CHUNKS_PATH) -> "Retriever":
@@ -391,7 +407,7 @@ class Retriever:
         vec = self.vector_candidates(question, limit=arm_top_k)
         vec_ms = (time.perf_counter() - t_arm) * 1000
         t_arm = time.perf_counter()
-        bm25 = self.bm25_candidates(question, limit=arm_top_k)
+        bm25 = self.bm25_candidates(expand_keywords(question), limit=arm_top_k)
         bm25_ms = (time.perf_counter() - t_arm) * 1000
 
         if self.load_error:
@@ -416,8 +432,10 @@ class Retriever:
 
         candidate_count = len(set(vec.ids) | set(bm25.ids))
         results = _reciprocal_rank_fusion(vec, bm25, self.node_map)
+        results = self._rerank(question, results)
         if top_k:
             results = results[:top_k]
+        results = self._with_neighbour(results)
 
         t_done = time.perf_counter()
         timing: Dict[str, float] = {
@@ -431,6 +449,40 @@ class Retriever:
             query=question,
             timing_ms=timing,
         )
+
+    def _rerank(self, question: str, results: List[ScoredNode]) -> List[ScoredNode]:
+        """Reorder the fused candidates with a cross-encoder, when configured."""
+        config = rerank_config()
+        if config is None or len(results) < 2:
+            return results
+        head = results[: config["candidates"]]
+        ranked = rerank(
+            question, [scored.node.get_content() or "" for scored in head], config
+        )
+        if ranked is None:
+            return results
+        reordered = []
+        for index, score in ranked:
+            scored = head[index]
+            scored.rerank_score = score
+            reordered.append(scored)
+        seen = {id(scored) for scored in reordered}
+        reordered.extend(scored for scored in head if id(scored) not in seen)
+        return reordered + results[len(head) :]
+
+    def _with_neighbour(self, results: List[ScoredNode]) -> List[ScoredNode]:
+        """Append the chunk that follows the best passage in its document."""
+        if not results or not neighbour_enabled():
+            return results
+        key = neighbour_key(results[0].node.metadata or {})
+        if key is None:
+            return results
+        follower = self.by_position.get((key[0], key[1] + 1))
+        if follower is None or not _is_active(follower):
+            return results
+        if any(scored.node.id_ == follower.id_ for scored in results):
+            return results
+        return results + [ScoredNode(node=follower, neighbour=True)]
 
 
 # The process-lifetime instance behind the module-level retrieve() seam.

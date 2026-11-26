@@ -17,23 +17,33 @@ services:
     command:
       - --port
       - "8000"
+      # Qwen3-1.7B: about 1.1 GB of weights plus ~1.8 GB of KV cache for the
+      # 16k context below. Qwen3-4B (ggml-org/Qwen3-4B-GGUF,
+      # Qwen3-4B-Q4_K_M.gguf) answers better but needs ~6 GB.
       - --hf-repo
-      - ggml-org/Qwen3-4B-GGUF
+      - ggml-org/Qwen3-1.7B-GGUF
       - --hf-file
-      - Qwen3-4B-Q4_K_M.gguf
+      - Qwen3-1.7B-Q4_K_M.gguf
+      # Two slots sharing the same 16k context (8k each): the router and the
+      # answer call are pinned to their own slot (RAG_ROUTER_SLOT=0,
+      # RAG_GENERATION_SLOT=1) so each keeps its prompt prefix cached.
       - -c
       - "16384"
       - --parallel
-      - "1"
+      - "2"
+      - --cache-reuse
+      - "256"
       - --threads
       - "4"
       - --load-mode
       - mlock
     restart: unless-stopped
     # Host access for the standalone lab eval (backend uses llm:8000 on tm-net).
+    # Bound to localhost: published Docker ports bypass host firewalls such as
+    # ufw, so "8000:8000" would expose the model API on a server.
     ports:
-      - "8000:8000"
-    memswap_limit: 6G
+      - "127.0.0.1:8000:8000"
+    memswap_limit: 4G
     ulimits:
       memlock:
         soft: -1
@@ -42,7 +52,7 @@ services:
       resources:
         limits:
           cpus: "4"
-          memory: 6G
+          memory: 4G
     healthcheck:
       test: ["CMD", "curl", "--fail", "http://localhost:8000/health"]
       interval: 10s
@@ -105,6 +115,36 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
+    labels:
+      - "traefik.enable=false"
+    volumes:
+      - embedding-models:/root/.cache/huggingface
+    networks:
+      - tm-net
+
+  # Optional cross-encoder reranker for the knowledge-base search. Off unless
+  # RAG_RERANK_API_BASE=http://reranker:8002/v1 is set on the backend. Start
+  # it with: docker compose -f docker-compose.llm.local.yml --profile rerank up -d
+  reranker:
+    profiles: ["rerank"]
+    image: ghcr.io/ggml-org/llama.cpp:${LLAMA_CPP_TAG:-server}
+    container_name: tm-reranker
+    command:
+      - --port
+      - "8002"
+      - -hf
+      - gpustack/bge-reranker-v2-m3-GGUF:Q8_0
+      - --reranking
+      - -c
+      - "4096"
+      - --threads
+      - "2"
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          cpus: "2"
+          memory: 2G
     labels:
       - "traefik.enable=false"
     volumes:

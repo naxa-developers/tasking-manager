@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import json
 import os
+import threading
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 
 from dotenv import load_dotenv  # type: ignore
@@ -24,9 +26,11 @@ MODEL_PREFIXES: dict = {
         "Instruct: Given a question about the HOT Tasking Manager, retrieve relevant documentation passages that answer the question\nQuery: ",
         "",
     ),
+    # EmbeddingGemma's document format is "title: {title} | text: {text}":
+    # the real title (not "none") measurably helps retrieval.
     "embeddinggemma-2": (
         "task: search result | query: ",
-        "title: none | text: ",
+        "title: {title} | text: ",
     ),
 }
 
@@ -61,8 +65,24 @@ class EmbeddingConfig:
             )
         return self.api_key
 
-    def apply_doc_prefix(self, text: str) -> str:
-        return f"{self.doc_prefix}{text}" if self.doc_prefix else text
+    def apply_doc_prefix(self, text: str, title: Optional[str] = None) -> str:
+        if not self.doc_prefix:
+            return text
+        prefix = self.doc_prefix.replace("{title}", (title or "none").replace("|", "/"))
+        return f"{prefix}{text}"
+
+    def document_text(
+        self, text: str, metadata: Optional[Dict[str, Any]] = None
+    ) -> str:
+        """What gets embedded for one chunk: its title in the model's document
+        prefix, and its heading path when the chunk sits under parent headings
+        (so "Step 1" is embedded as "Mapping a task > Step 1")."""
+        meta = metadata or {}
+        path = str(meta.get("node_heading_path") or "")
+        body = text
+        if " > " in path and not text.startswith(path):
+            body = f"{path}\n\n{text}"
+        return self.apply_doc_prefix(body, meta.get("title"))
 
 
 def get_embedding_config() -> EmbeddingConfig:
@@ -129,7 +149,8 @@ def get_generation_config() -> GenerationConfig:
     api_key = env_optional("LLM_API_KEY", "LITELLM_API_KEY")
     api_base = env_optional("GENERATION_API_BASE", "LLM_API_BASE", "LITELLM_API_BASE")
     temp = env_float("LITELLM_TEMPERATURE", 0.2)
-    raw_max_tokens = env_int("LITELLM_MAX_TOKENS", 0)
+    # Answers are short by design; an uncapped answer once took 240 s on CPU.
+    raw_max_tokens = env_int("LITELLM_MAX_TOKENS", 600)
     max_tokens = raw_max_tokens if raw_max_tokens > 0 else None
     timeout = env_float("LITELLM_TIMEOUT", 30.0)
     num_retries = max(0, env_int("LITELLM_NUM_RETRIES", 2))
@@ -153,7 +174,7 @@ class RouterConfig:
     api_key: Optional[str] = None
     api_base: Optional[str] = None
     temperature: float = 0.0
-    max_tokens: int = 512
+    max_tokens: int = 192
     timeout: float = 30.0
     extra_body: Dict[str, object] = field(default_factory=dict)
 
@@ -208,7 +229,7 @@ def get_router_config() -> RouterConfig:
         api_base=env_optional("RAG_ROUTER_API_BASE")
         or (generation.api_base if same_as_generation else None),
         temperature=0.0,
-        max_tokens=env_int("RAG_ROUTER_MAX_TOKENS", 512),
+        max_tokens=env_int("RAG_ROUTER_MAX_TOKENS", 192),
         timeout=env_float(
             "RAG_ROUTER_TIMEOUT",
             generation.timeout if same_as_generation else 30.0,
@@ -260,6 +281,12 @@ def get_pgvector_config(embed_dim: Optional[int] = None) -> PGVectorConfig:
 
 # LlamaIndex embedding model — official LiteLLM integration (provider-agnostic)
 
+# Recent query embeddings, per worker: a repeated or popular question skips
+# the embedding round trip. Retrieval runs in threads, hence the lock.
+_QUERY_CACHE: "OrderedDict[tuple, List[float]]" = OrderedDict()
+_QUERY_CACHE_LOCK = threading.Lock()
+_QUERY_CACHE_SIZE = 512
+
 
 class LiteLLMEmbeddingAdapter(LiteLLMEmbedding):
     """Official LlamaIndex LiteLLMEmbedding plus instruction prefixes."""
@@ -273,15 +300,28 @@ class LiteLLMEmbeddingAdapter(LiteLLMEmbedding):
         return f"{prefix}{text}" if prefix else text
 
     def _get_query_embedding(self, query: str) -> List[float]:
-        return super()._get_query_embedding(self._prefixed(self.query_prefix, query))
+        text = self._prefixed(self.query_prefix, query)
+        key = (self.model_name, text)
+        with _QUERY_CACHE_LOCK:
+            cached = _QUERY_CACHE.get(key)
+            if cached is not None:
+                _QUERY_CACHE.move_to_end(key)
+                return cached
+        vector = super()._get_query_embedding(text)
+        with _QUERY_CACHE_LOCK:
+            _QUERY_CACHE[key] = vector
+            while len(_QUERY_CACHE) > _QUERY_CACHE_SIZE:
+                _QUERY_CACHE.popitem(last=False)
+        return vector
+
+    def _doc(self, text: str) -> str:
+        return self._prefixed(self.doc_prefix.replace("{title}", "none"), text)
 
     def _get_text_embedding(self, text: str) -> List[float]:
-        return super()._get_text_embedding(self._prefixed(self.doc_prefix, text))
+        return super()._get_text_embedding(self._doc(text))
 
     def _get_text_embeddings(self, texts: List[str]) -> List[List[float]]:
-        return super()._get_text_embeddings(
-            [self._prefixed(self.doc_prefix, text) for text in texts]
-        )
+        return super()._get_text_embeddings([self._doc(text) for text in texts])
 
 
 def get_embedding_model() -> LiteLLMEmbeddingAdapter:
@@ -361,3 +401,20 @@ def validate_chat_config() -> None:
     get_generation_config()
     get_router_config()
     get_embedding_config()
+
+
+def model_slot_body(env_name: str) -> Dict[str, Any]:
+    """Pin calls to one llama.cpp slot so its prompt cache keeps the prefix.
+
+    The router and the answer call have different fixed prefixes; with one
+    shared slot each call evicts the other's cache. Set RAG_ROUTER_SLOT and
+    RAG_GENERATION_SLOT to different slots (llama.cpp with --parallel >= 2).
+    Only for llama.cpp: other providers reject these fields.
+    """
+    raw = (os.getenv(env_name) or "").strip()
+    if not raw:
+        return {}
+    try:
+        return {"id_slot": int(raw), "cache_prompt": True}
+    except ValueError:
+        return {}

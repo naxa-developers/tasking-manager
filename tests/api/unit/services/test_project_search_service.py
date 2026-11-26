@@ -23,6 +23,30 @@ class _CapturingDb:
 
 
 @pytest.mark.anyio
+async def test_private_project_visibility_ignores_pending_team_requests():
+    """A pending join request (team_members.active = false) is not membership."""
+    from types import SimpleNamespace
+
+    from backend.models.postgis.statuses import TeamRoles, UserRole
+
+    db = _CapturingDb()
+    user = SimpleNamespace(id=7, role=UserRole.MAPPER.value)
+
+    await ProjectSearchService.create_search_query(db, user)
+
+    team_query, team_values = db.calls[0]
+    assert "tm.active = true" in team_query
+    assert "pt.role = ANY(:team_roles)" in team_query
+    assert sorted(team_values["team_roles"]) == sorted(
+        [
+            TeamRoles.MAPPER.value,
+            TeamRoles.VALIDATOR.value,
+            TeamRoles.PROJECT_MANAGER.value,
+        ]
+    )
+
+
+@pytest.mark.anyio
 async def test_due_date_window_bounds_both_ends():
     db = _CapturingDb()
     search_dto = ProjectSearchDTO(

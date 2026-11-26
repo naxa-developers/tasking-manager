@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, List, Tuple
+from typing import Any, List, Tuple, Optional
 
 from loguru import logger
 
@@ -26,6 +26,7 @@ class FeaturedProjectsEvidence(EvidenceBase):
     user_id: int
     operation: str = FEATURED_OPERATION
     projects: Tuple[ProjectEntry, ...] = ()
+    featured_total: Optional[int] = None
     provenance: str = FEATURED_PROVENANCE
 
     _CONTEXT_FIELD = "user_id"
@@ -46,7 +47,18 @@ class FeaturedProjectsEvidence(EvidenceBase):
     def _body_lines(self) -> List[str]:
         if not self.projects:
             return ["featured_projects: none right now"]
-        lines = [f"featured_projects ({len(self.projects)}):"]
+        label = "featured_projects (published, highest priority first"
+        total = (
+            self.featured_total
+            if self.featured_total is not None
+            else len(self.projects)
+        )
+        shown = min(len(self.projects), _MAX_FEATURED)
+        if total > shown:
+            label += f", showing {shown} of {total})"
+        else:
+            label += f", complete list, {shown} items)"
+        lines = [label + ":"]
         lines.extend(render_project_entries(self.projects, limit=_MAX_FEATURED))
         return lines
 
@@ -63,7 +75,22 @@ async def get_featured_projects_evidence(
         logger.exception("featured projects fetch failed")
         return FeaturedProjectsEvidence(status="UNAVAILABLE", user_id=user_id)
 
-    entries = tuple(
-        entry_from_dto(row) for row in (_attr(dto, "results") or [])[:_MAX_FEATURED]
+    # TM's featured list has no status filter; the bot lists published ones
+    # only (a featured draft is not something users can open). Most urgent
+    # first, like the Explore page.
+    _PRIORITY_ORDER = {"URGENT": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3}
+    published = [
+        row
+        for row in (_attr(dto, "results") or [])
+        if _attr(row, "status") == "PUBLISHED"
+    ]
+    published.sort(
+        key=lambda row: (
+            _PRIORITY_ORDER.get(str(_attr(row, "priority") or ""), 9),
+            -(_attr(row, "project_id") or 0),
+        )
     )
-    return FeaturedProjectsEvidence(status="OK", user_id=user_id, projects=entries)
+    entries = tuple(entry_from_dto(row) for row in published[:_MAX_FEATURED])
+    return FeaturedProjectsEvidence(
+        status="OK", user_id=user_id, projects=entries, featured_total=len(published)
+    )

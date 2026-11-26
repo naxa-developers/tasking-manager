@@ -6,7 +6,7 @@ from typing import Any, List, Optional, Tuple
 from loguru import logger
 
 from chat.domain._rows import _attr
-from chat.domain.evidence import DomainStatus, EvidenceBase, safe_value
+from chat.domain.evidence import DomainStatus, EvidenceBase, quoted
 from chat.domain.project_entries import (
     ProjectEntry,
     entry_from_dto,
@@ -28,6 +28,8 @@ class OrgProjectGroup:
     organisation: str
     total_projects: Optional[int] = None
     projects: Tuple[ProjectEntry, ...] = ()
+    # The search failed: the count is unknown, not zero.
+    unavailable: bool = False
 
 
 @dataclass(frozen=True)
@@ -38,6 +40,7 @@ class UserOrgProjectsEvidence(EvidenceBase):
     user_id: int
     operation: str = ORG_PROJECTS_OPERATION
     groups: Tuple[OrgProjectGroup, ...] = ()
+    organisations_total: Optional[int] = None
     provenance: str = ORG_PROJECTS_PROVENANCE
 
     _CONTEXT_FIELD = "user_id"
@@ -53,23 +56,41 @@ class UserOrgProjectsEvidence(EvidenceBase):
     def _scope_id(self) -> Any:
         return self.user_id
 
+    def project_ids(self) -> Tuple[int, ...]:
+        return tuple(
+            entry.project_id
+            for group in self.groups
+            for entry in group.projects
+            if isinstance(entry.project_id, int)
+        )
+
     def _body_lines(self) -> List[str]:
         if not self.groups:
             return [
                 "organisations_managed_by_you: none (the asker does not manage any organisation)",
-                "projects_running_by_your_organisations: none",
+                "published_projects_of_your_organisations: none",
             ]
-        lines = [f"organisations_managed_by_you: {len(self.groups)}"]
+        total = self.organisations_total or len(self.groups)
+        label = f"organisations_managed_by_you: {total}"
+        if total > len(self.groups):
+            label += f" (showing the first {len(self.groups)})"
+        lines = [label]
         for group in self.groups[:_MAX_ORGS]:
-            name = safe_value(group.organisation, 80)
-            total = (
+            name = quoted(group.organisation, 80)
+            if group.unavailable:
+                lines.append(
+                    f"organisation: {name} | published_projects: could not be loaded right now"
+                )
+                continue
+            count = (
                 group.total_projects
                 if group.total_projects is not None
                 else len(group.projects)
             )
-            lines.append(
-                f"organisation: {name} | projects_running_by_this_organisation: {total}"
-            )
+            line = f"organisation: {name} | published_projects: {count}"
+            if count > len(group.projects):
+                line += f" (showing {len(group.projects)})"
+            lines.append(line)
             lines.extend(
                 render_project_entries(group.projects, limit=_MAX_PROJECTS_PER_ORG)
             )
@@ -94,6 +115,7 @@ async def get_user_org_projects_evidence(
             name = _attr(org, "name")
             if name and str(name) not in names:
                 names.append(str(name))
+        organisations_total = len(names)
         names = names[:_MAX_ORGS]
         if not names:
             return UserOrgProjectsEvidence(status="OK", user_id=user_id, groups=())
@@ -128,11 +150,17 @@ async def get_user_org_projects_evidence(
             except Exception as exc:
                 from backend.exceptions import NotFound
 
-                if not isinstance(exc, NotFound):
+                if isinstance(exc, NotFound):
+                    # The search's way of saying "no matching projects".
+                    groups.append(OrgProjectGroup(organisation=name, total_projects=0))
+                else:
                     logger.exception(f"organisation {name!r} project search failed")
-                groups.append(OrgProjectGroup(organisation=name, total_projects=0))
+                    groups.append(OrgProjectGroup(organisation=name, unavailable=True))
         return UserOrgProjectsEvidence(
-            status="OK", user_id=user_id, groups=tuple(groups)
+            status="OK",
+            user_id=user_id,
+            groups=tuple(groups),
+            organisations_total=organisations_total,
         )
     except Exception:
         logger.exception(f"user {user_id} organisation projects fetch failed")

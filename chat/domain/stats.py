@@ -9,10 +9,17 @@ from loguru import logger
 
 from chat.domain._rows import _attr, _int_or_none, _names
 from chat.domain.auth import authorize_project
-from chat.domain.evidence import DomainStatus, EvidenceBase, safe_value
+from chat.domain.evidence import (
+    DomainStatus,
+    EvidenceBase,
+    as_of_now,
+    quoted,
+    safe_value,
+)
+from chat.domain.task_counts import TaskCounts, fetch_task_counts
 
 OPERATION = "get_project_stats"
-PROVENANCE = "Project.get_task_aggregates"
+PROVENANCE = "tasks (live count by current status)"
 
 SUMMARY_OPERATION = "get_project_summary"
 SUMMARY_PROVENANCE = "ProjectService.get_project_summary"
@@ -33,23 +40,20 @@ def _stats_cache_ttl() -> float:
     return value if value >= 0 else _STATS_CACHE_TTL_DEFAULT
 
 
-async def _fetch_task_aggregates(project_id: int, db: Any) -> Any:
-    """Uncached live aggregate read (the light read-only model getter)."""
-    from backend.models.postgis.project import Project
+async def _cached_task_counts(project_id: int, db: Any) -> Tuple[TaskCounts, str]:
+    """Live status breakdown with a short per-project TTL, and when it was read.
 
-    return await Project.get_task_aggregates(project_id, db)
-
-
-async def _cached_task_aggregates(project_id: int, db: Any) -> Any:
-    """Live aggregate with a short per-project TTL."""
+    Counted from ``tasks`` directly: the counters stored on ``projects`` count
+    only tasks currently in MAPPED as "mapped", and can drift.
+    """
     ttl = _stats_cache_ttl()
     if ttl <= 0:
-        return await _fetch_task_aggregates(project_id, db)
-    key = f"task_aggregates:{project_id}"
+        return await fetch_task_counts(project_id, db), as_of_now()
+    key = f"task_counts:{project_id}"
     cached = await _STATS_CACHE.get(key)
     if cached is not None:
         return cached
-    value = await _fetch_task_aggregates(project_id, db)
+    value = (await fetch_task_counts(project_id, db), as_of_now())
     await _STATS_CACHE.set(key, value, ttl=ttl)
     return value
 
@@ -68,32 +72,25 @@ class DomainEvidence(EvidenceBase):
     status: DomainStatus
     project_id: int
     operation: str = OPERATION
-    total_tasks: Optional[int] = None
-    tasks_mapped: Optional[int] = None
-    tasks_validated: Optional[int] = None
-    tasks_bad_imagery: Optional[int] = None
+    counts: Optional[TaskCounts] = None
+    as_of: Optional[str] = None
     provenance: str = PROVENANCE
 
     _CITATION_KIND = "stats"
     _CITATION_TITLE = "Project {id} live stats"
     _CITATION_HEADING = "project_stats"
     _CITATION_SOURCE = {
-        "path": "backend/models/postgis/project.py",
-        "symbol": "Project.get_task_aggregates",
+        "path": "chat/domain/task_counts.py",
+        "symbol": "TaskCounts",
     }
 
     def _scope_id(self) -> Any:
         return self.project_id
 
     def _body_lines(self) -> List[str]:
-        lines = [f"total_tasks: {self.total_tasks}"]
-        if self.tasks_mapped is not None:
-            lines.append(f"tasks_mapped: {self.tasks_mapped}")
-        if self.tasks_validated is not None:
-            lines.append(f"tasks_validated: {self.tasks_validated}")
-        if self.tasks_bad_imagery is not None:
-            lines.append(f"tasks_bad_imagery: {self.tasks_bad_imagery}")
-        return lines
+        if self.counts is None:
+            return []
+        return self.counts.lines()
 
 
 @dataclass(frozen=True)
@@ -113,6 +110,9 @@ class ProjectSummaryEvidence(EvidenceBase):
     percent_validated: Optional[int] = None
     short_description: Optional[str] = None
     due_date: Optional[str] = None
+    created: Optional[str] = None
+    last_updated: Optional[str] = None
+    mapping_types: Tuple[str, ...] = ()
     campaigns: Tuple[str, ...] = ()
     country: Tuple[str, ...] = ()
     mapping_editors: Tuple[str, ...] = ()
@@ -133,7 +133,7 @@ class ProjectSummaryEvidence(EvidenceBase):
     def _body_lines(self) -> List[str]:
         lines: List[str] = []
         if self.name:
-            lines.append(f"name: {safe_value(self.name)}")
+            lines.append(f"name: {quoted(self.name, 160)}")
         if self.project_status:
             lines.append(f"status: {safe_value(self.project_status, 64)}")
         if self.private is not None:
@@ -143,18 +143,27 @@ class ProjectSummaryEvidence(EvidenceBase):
         if self.difficulty:
             lines.append(f"difficulty: {safe_value(self.difficulty, 64)}")
         if self.organisation_name:
-            lines.append(f"organisation: {safe_value(self.organisation_name)}")
+            lines.append(f"organisation: {quoted(self.organisation_name, 120)}")
         if self.percent_mapped is not None:
-            lines.append(f"percent_mapped: {self.percent_mapped}")
+            lines.append(
+                f"percent_mapped: {self.percent_mapped}% (mapped + validated, bad imagery excluded)"
+            )
         if self.percent_validated is not None:
-            lines.append(f"percent_validated: {self.percent_validated}")
+            lines.append(f"percent_validated: {self.percent_validated}%")
+        if self.mapping_types:
+            types = ", ".join(safe_value(t, 32).lower() for t in self.mapping_types[:8])
+            lines.append(f"what_to_map: {types}")
+        if self.created:
+            lines.append(f"created: {self.created}")
+        if self.last_updated:
+            lines.append(f"last_updated: {self.last_updated}")
         if self.due_date:
             lines.append(f"due_date: {self.due_date}")
         if self.country:
             countries = ", ".join(safe_value(c, 64) for c in self.country[:10])
             lines.append(f"country: {countries}")
         if self.campaigns:
-            campaigns = ", ".join(safe_value(c, 80) for c in self.campaigns[:10])
+            campaigns = ", ".join(quoted(c, 80) for c in self.campaigns[:10])
             lines.append(f"campaigns: {campaigns}")
         if self.mapping_editors:
             editors = ", ".join(safe_value(e, 32) for e in self.mapping_editors[:10])
@@ -163,7 +172,7 @@ class ProjectSummaryEvidence(EvidenceBase):
             editors = ", ".join(safe_value(e, 32) for e in self.validation_editors[:10])
             lines.append(f"validation_editors: {editors}")
         if self.short_description:
-            lines.append(f"summary: {safe_value(self.short_description)}")
+            lines.append(f"summary: {quoted(self.short_description, 400)}")
         return lines
 
 
@@ -178,7 +187,7 @@ async def get_project_stats_evidence(
         return DomainEvidence(status=status, project_id=project_id)
 
     try:
-        stats = await _cached_task_aggregates(project_id, db)
+        counts, as_of = await _cached_task_counts(project_id, db)
     except NotFound:
         return DomainEvidence(status="NOT_FOUND", project_id=project_id)
     except Exception:
@@ -186,12 +195,7 @@ async def get_project_stats_evidence(
         return DomainEvidence(status="UNAVAILABLE", project_id=project_id)
 
     return DomainEvidence(
-        status="OK",
-        project_id=project_id,
-        total_tasks=_int_field(stats, "total_tasks"),
-        tasks_mapped=_int_field(stats, "tasks_mapped"),
-        tasks_validated=_int_field(stats, "tasks_validated"),
-        tasks_bad_imagery=_int_field(stats, "tasks_bad_imagery"),
+        status="OK", project_id=project_id, counts=counts, as_of=as_of
     )
 
 
@@ -232,6 +236,10 @@ async def get_project_summary_evidence(
 
     private = _attr(summary, "private")
     due_date = _attr(summary, "due_date")
+
+    def _day(value: Any) -> Optional[str]:
+        return value.strftime("%Y-%m-%d") if hasattr(value, "strftime") else None
+
     return ProjectSummaryEvidence(
         status="OK",
         project_id=project_id,
@@ -244,9 +252,10 @@ async def get_project_summary_evidence(
         percent_mapped=_int_field(summary, "percent_mapped"),
         percent_validated=_int_field(summary, "percent_validated"),
         short_description=(str(short_description) if short_description else None),
-        due_date=(
-            due_date.strftime("%Y-%m-%d") if hasattr(due_date, "strftime") else None
-        ),
+        due_date=_day(due_date),
+        created=_day(_attr(summary, "created")),
+        last_updated=_day(_attr(summary, "last_updated")),
+        mapping_types=_str_tuple(_attr(summary, "mapping_types")),
         campaigns=_names(_attr(summary, "campaigns")),
         country=_str_tuple(_attr(summary, "country_tag")),
         mapping_editors=_str_tuple(_attr(summary, "mapping_editors")),

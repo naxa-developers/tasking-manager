@@ -159,6 +159,26 @@ def gate_decision(
             dense_threshold=cfg.dense_threshold,
         )
     top = results[0]
+    reranked = [r for r in results if getattr(r, "rerank_score", None) is not None]
+    if reranked:
+        # A cross-encoder chose the order. RAG_RERANK_MIN_SCORE (set it only
+        # after calibrating on the eval set) rejects a weak best passage; the
+        # dense rule below still applies to the strongest scored passage.
+        floor = env_float("RAG_RERANK_MIN_SCORE", float("-inf"))
+        best = max(reranked, key=lambda r: r.rerank_score)
+        if best.rerank_score < floor:
+            return GateDecision(
+                allow=False,
+                reason="rerank_below_threshold",
+                dense_top1=best.vector_score,
+                coverage=lexical_coverage(question, best.node.get_content() or ""),
+                dense_threshold=cfg.dense_threshold,
+            )
+        scored = [r for r in results if r.vector_score is not None]
+        if scored:
+            return _gate_for_top(
+                max(scored, key=lambda r: r.vector_score), question, cfg
+            )
     if top.vector_rank is None and top.vector_score is None:
         # Keyword search alone put this passage first; the vector arm did not
         # rank it at all, so it carries no semantic evidence. Judge the turn by

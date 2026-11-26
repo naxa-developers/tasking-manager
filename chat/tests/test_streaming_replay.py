@@ -54,7 +54,7 @@ def _app() -> FastAPI:
     return app
 
 
-@pytest.mark.asyncio
+@pytest.mark.anyio
 async def test_streaming_retry_replays_stored_turn(monkeypatch) -> None:
     async def fake_get_session(*args, **kwargs):
         return dict(STORED)

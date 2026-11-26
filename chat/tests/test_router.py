@@ -23,10 +23,53 @@ def test_domain_route_without_ops_falls_back_to_kb() -> None:
     assert decision.route == "KB"
 
 
-def test_project_op_without_project_id_is_not_runnable() -> None:
+def test_project_op_without_project_id_asks_which_project() -> None:
     decision = decide(route="DOMAIN", ops=["stats"], project_id=None)
-    assert decision.route == "KB"
-    assert decision.degraded is True
+    assert decision.route == "DOMAIN"
+    assert decision.ops == ("stats",)
+    assert decision.needs_project is True
+
+
+def test_project_name_filter_is_kept_for_project_ops() -> None:
+    decision = decide(
+        route="DOMAIN",
+        ops=["stats"],
+        project_id=None,
+        filters={"project_name": "Kathmandu buildings"},
+    )
+    assert decision.filters == {"project_name": "Kathmandu buildings"}
+
+
+def test_task_detail_needs_a_task_number() -> None:
+    assert decide(route="DOMAIN", ops=["task_detail"], project_id=4).route == "KB"
+    decision = decide(
+        route="DOMAIN", ops=["task_detail"], project_id=4, filters={"task_id": "#12"}
+    )
+    assert decision.ops == ("task_detail",)
+    assert decision.filters == {"task_id": "12"}
+
+
+def test_action_request_runs_no_op_and_keeps_the_search_query() -> None:
+    decision = decide(
+        route="ACTION_REQUEST",
+        ops=["stats"],
+        project_id=4,
+        search_query="How do I lock a task for mapping?",
+    )
+    assert decision.route == "ACTION_REQUEST"
+    assert decision.ops == ()
+    assert decision.project_id is None
+    assert decision.wants_kb is True
+    assert decision.search_query == "How do I lock a task for mapping?"
+
+
+def test_schema_enumerates_routes_and_ops() -> None:
+    from chat.router import route_schema
+    from chat.domain.registry import OPS_BY_NAME
+
+    schema = route_schema()
+    assert "ACTION_REQUEST" in schema["properties"]["route"]["enum"]
+    assert set(schema["properties"]["ops"]["items"]["enum"]) == set(OPS_BY_NAME)
 
 
 def test_project_op_with_project_id_runs() -> None:

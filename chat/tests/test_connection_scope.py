@@ -56,7 +56,7 @@ def _patch(monkeypatch, pool: _Pool, seen: dict) -> None:
     async def fake_rate_limit(user_id, db):
         return RateLimitDecision(allowed=True, retry_after=0, remaining=1)
 
-    async def fake_prepare(question, *, user_id=None, db=None, history=None):
+    async def fake_prepare(question, *, user_id=None, db=None, history=None, **_):
         seen["prepare"] = pool.held
         return Prepared(question=question, route="KB")
 
@@ -84,7 +84,7 @@ def _patch(monkeypatch, pool: _Pool, seen: dict) -> None:
     monkeypatch.setattr(chat_api.sessions, "append_turn", fake_append)
 
 
-@pytest.mark.asyncio
+@pytest.mark.anyio
 @pytest.mark.parametrize("stream", [False, True])
 async def test_session_turn_releases_the_connection_before_generation(
     monkeypatch, stream
@@ -104,7 +104,7 @@ async def test_session_turn_releases_the_connection_before_generation(
     assert pool.held == 0
 
 
-@pytest.mark.asyncio
+@pytest.mark.anyio
 @pytest.mark.parametrize("stream", [False, True])
 async def test_ask_releases_the_connection_before_generation(
     monkeypatch, stream

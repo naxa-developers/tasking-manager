@@ -75,7 +75,7 @@ async def _collect(events):
     return deltas, final
 
 
-@pytest.mark.asyncio
+@pytest.mark.anyio
 async def test_generated_answer_streams_piece_by_piece(monkeypatch) -> None:
     generator = _Generator(["Hello", " world", "."])
     _patch(monkeypatch, decision=RouteDecision(route="KB"))
@@ -89,7 +89,7 @@ async def test_generated_answer_streams_piece_by_piece(monkeypatch) -> None:
     assert final.model == "fake-model"
 
 
-@pytest.mark.asyncio
+@pytest.mark.anyio
 async def test_canned_answer_streams_as_one_delta(monkeypatch) -> None:
     generator = _Generator(["never used"])
     _patch(monkeypatch, decision=RouteDecision(route="KB"))
@@ -103,7 +103,7 @@ async def test_canned_answer_streams_as_one_delta(monkeypatch) -> None:
     assert generator.streamed == []
 
 
-@pytest.mark.asyncio
+@pytest.mark.anyio
 async def test_domain_without_evidence_streams_canned_copy(monkeypatch) -> None:
     generator = _Generator(["never used"])
     _patch(
@@ -119,7 +119,7 @@ async def test_domain_without_evidence_streams_canned_copy(monkeypatch) -> None:
     assert generator.streamed == []
 
 
-@pytest.mark.asyncio
+@pytest.mark.anyio
 async def test_failure_before_any_delta_falls_back_to_canned(monkeypatch) -> None:
     generator = _Generator(["Hello"], fail_after=0)
     _patch(monkeypatch, decision=RouteDecision(route="KB"))
@@ -132,7 +132,7 @@ async def test_failure_before_any_delta_falls_back_to_canned(monkeypatch) -> Non
     assert final.answer == deltas[0]
 
 
-@pytest.mark.asyncio
+@pytest.mark.anyio
 async def test_failure_midstream_finishes_with_what_arrived(monkeypatch) -> None:
     generator = _Generator(["Hello", " world", " and more"], fail_after=2)
     _patch(monkeypatch, decision=RouteDecision(route="KB"))
@@ -145,7 +145,7 @@ async def test_failure_midstream_finishes_with_what_arrived(monkeypatch) -> None
     assert final.reason == "error"
 
 
-@pytest.mark.asyncio
+@pytest.mark.anyio
 async def test_empty_stream_is_a_failure(monkeypatch) -> None:
     generator = _Generator([])
     _patch(monkeypatch, decision=RouteDecision(route="KB"))
@@ -156,7 +156,7 @@ async def test_empty_stream_is_a_failure(monkeypatch) -> None:
     assert len(deltas) == 1
 
 
-@pytest.mark.asyncio
+@pytest.mark.anyio
 async def test_out_of_scope_streams_canned_without_model(monkeypatch) -> None:
     generator = _Generator(["never used"])
     _patch(monkeypatch, decision=RouteDecision(route="OUT_OF_SCOPE"))

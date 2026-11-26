@@ -7,17 +7,60 @@ from loguru import logger
 
 from chat.domain._rows import _attr, _int_or_zero, _iso_day
 from chat.domain.auth import authorize_project
-from chat.domain.evidence import DomainStatus, EvidenceBase, safe_value
+from chat.domain.evidence import DomainStatus, EvidenceBase, quoted
 
 CONTRIBUTIONS_OPERATION = "get_project_contributions"
-CONTRIBUTIONS_PROVENANCE = (
-    "StatsService.get_user_contributions + ProjectService.get_contribs_by_day"
-)
+CONTRIBUTIONS_PROVENANCE = "task_history state changes (who did what, per day)"
 
-# Per-op prompt-size guards: the headline is the top contributors by total
-# tasks (the backend orders them that way); days render newest-first.
 _MAX_CONTRIBUTORS = 20
 _MAX_DAYS = 14
+
+# Credit comes from the history of state changes, not tasks.mapped_by: an
+# invalidation clears mapped_by, but the mapper still did the work.
+_CREDIT_FILTER = """
+    th.project_id = :project_id
+    AND th.action = 'STATE_CHANGE'
+    AND th.action_text IN ('MAPPED', 'VALIDATED', 'BADIMAGERY')
+"""
+
+_CONTRIBUTORS_QUERY = f"""
+    SELECT u.username,
+           COUNT(DISTINCT th.task_id) FILTER (WHERE th.action_text = 'MAPPED') AS mapped,
+           COUNT(DISTINCT th.task_id) FILTER (WHERE th.action_text = 'VALIDATED') AS validated,
+           COUNT(DISTINCT th.task_id) FILTER (WHERE th.action_text = 'BADIMAGERY') AS bad_imagery,
+           COUNT(DISTINCT th.task_id) AS tasks,
+           COUNT(*) OVER () AS contributors_total
+    FROM task_history th
+    JOIN users u ON u.id = th.user_id
+    WHERE {_CREDIT_FILTER}
+    GROUP BY u.username
+    ORDER BY COUNT(DISTINCT th.task_id) DESC, u.username ASC
+    LIMIT :limit
+"""
+
+_YOU_QUERY = f"""
+    SELECT COUNT(DISTINCT th.task_id) FILTER (WHERE th.action_text = 'MAPPED') AS mapped,
+           COUNT(DISTINCT th.task_id) FILTER (WHERE th.action_text = 'VALIDATED') AS validated,
+           COUNT(DISTINCT th.task_id) FILTER (WHERE th.action_text = 'BADIMAGERY') AS bad_imagery,
+           COUNT(DISTINCT th.task_id) AS tasks
+    FROM task_history th
+    WHERE {_CREDIT_FILTER} AND th.user_id = :user_id
+"""
+
+# Days with any state change, newest first: how many distinct tasks were marked
+# mapped, validated and sent back that day.
+_DAYS_QUERY = """
+    SELECT date(th.action_date) AS day,
+           COUNT(DISTINCT th.task_id) FILTER (WHERE th.action_text = 'MAPPED') AS mapped,
+           COUNT(DISTINCT th.task_id) FILTER (WHERE th.action_text = 'VALIDATED') AS validated,
+           COUNT(DISTINCT th.task_id) FILTER (WHERE th.action_text = 'INVALIDATED') AS invalidated,
+           COUNT(*) OVER () AS days_total
+    FROM task_history th
+    WHERE th.project_id = :project_id AND th.action = 'STATE_CHANGE'
+    GROUP BY date(th.action_date)
+    ORDER BY day DESC
+    LIMIT :limit
+"""
 
 
 @dataclass(frozen=True)
@@ -34,11 +77,12 @@ class ContributionDay:
     date: str
     mapped: int = 0
     validated: int = 0
+    invalidated: int = 0
 
 
 @dataclass(frozen=True)
 class ProjectContributionsEvidence(EvidenceBase):
-    """Contributors to one project plus per-day contribution increments."""
+    """Who contributed to one project, and on which days."""
 
     status: DomainStatus
     project_id: int
@@ -48,64 +92,63 @@ class ProjectContributionsEvidence(EvidenceBase):
     days_total: Optional[int] = None
     days: Tuple[ContributionDay, ...] = ()
     you: Optional[Contributor] = None
-    you_contributed: Optional[bool] = None
     provenance: str = CONTRIBUTIONS_PROVENANCE
 
     _CITATION_KIND = "contributions"
     _CITATION_TITLE = "Project {id} contributors"
     _CITATION_HEADING = "project_contributors"
     _CITATION_SOURCE = {
-        "path": "backend/services/stats_service.py",
-        "symbol": "StatsService.get_user_contributions",
+        "path": "backend/models/postgis/task.py",
+        "symbol": "TaskHistory",
     }
 
     def _scope_id(self) -> Any:
         return self.project_id
 
     @staticmethod
-    def _counts_line(row: Contributor) -> str:
-        parts = [f"mapped: {row.mapped}", f"validated: {row.validated}"]
-        if row.bad_imagery:
-            parts.append(f"bad_imagery: {row.bad_imagery}")
-        return " | ".join(parts)
+    def _counts(c: Contributor) -> str:
+        return (
+            f"tasks mapped: {c.mapped} | tasks validated: {c.validated}"
+            f" | marked bad imagery: {c.bad_imagery}"
+        )
 
     def _body_lines(self) -> List[str]:
-        lines: List[str] = []
+        lines: List[str] = [
+            "counting: distinct tasks each person marked mapped, validated or bad "
+            "imagery, ever (a mapper keeps credit if the task was later sent back)"
+        ]
         if self.contributors:
-            shown = self.contributors[:_MAX_CONTRIBUTORS]
-            label = "contributors"
-            if self.contributors_total is not None and self.contributors_total > len(
-                shown
-            ):
-                label += (
-                    f" (top {len(shown)} of {self.contributors_total}, by total tasks)"
+            label = "contributors (most tasks first"
+            total = self.contributors_total or len(self.contributors)
+            if total > len(self.contributors):
+                label += f", showing {len(self.contributors)} of {total})"
+            else:
+                label += f", complete list, {total} items)"
+            lines.append(label + ":")
+            for position, c in enumerate(self.contributors, start=1):
+                lines.append(
+                    f"{position}. {quoted(c.username, 64)} | {self._counts(c)}"
                 )
-            else:
-                label += f" (complete list, {len(shown)} items)"
-            lines.append(label + ":")
-            lines.extend(
-                f"{position}. {safe_value(row.username, 64)} | {self._counts_line(row)}"
-                for position, row in enumerate(shown, start=1)
-            )
-        elif self.contributors_total == 0:
-            lines.append("contributors: none yet")
+        else:
+            lines.append("contributors: nobody has mapped or validated a task yet")
         if self.you is not None:
-            lines.append(
-                "your_contributions_on_this_project: " + self._counts_line(self.you)
-            )
-        elif self.you_contributed is False:
-            lines.append("your_contributions_on_this_project: none yet")
-        if self.days:
-            shown_days = list(reversed(self.days[-_MAX_DAYS:]))
-            label = "contributions_by_day"
-            if self.days_total is not None and self.days_total > len(shown_days):
-                label += f" (last {len(shown_days)} of {self.days_total} days)"
+            if self.you.total:
+                lines.append(f"your_contribution: {self._counts(self.you)}")
             else:
-                label += f" (complete list, {len(shown_days)} days)"
+                lines.append(
+                    "your_contribution: you have not mapped or validated a task here yet"
+                )
+        if self.days:
+            label = "activity_by_day (newest first, days with any change"
+            if self.days_total and self.days_total > len(self.days):
+                label += f", showing {len(self.days)} of {self.days_total} active days)"
+            else:
+                label += ")"
             lines.append(label + ":")
             lines.extend(
-                f"{day.date} | mapped: {day.mapped} | validated: {day.validated}"
-                for day in shown_days
+                f"- {day.date}: {day.mapped} marked mapped, {day.validated} validated,"
+                f" {day.invalidated} sent back"
+                for day in self.days
             )
         return lines
 
@@ -118,68 +161,53 @@ async def get_project_contributions_evidence(
     if status != "OK":
         return ProjectContributionsEvidence(status=status, project_id=project_id)
 
-    from backend.models.postgis.user import User as UserModel
-    from backend.services.project_service import ProjectService
-    from backend.services.stats_service import StatsService
-
-    contributors: List[Contributor] = []
+    values = {"project_id": project_id}
     try:
-        dto = await StatsService.get_user_contributions(project_id, db)
-        for row in _attr(dto, "user_contributions") or []:
-            username = _attr(row, "username")
-            if not username:
-                continue
-            contributors.append(
-                Contributor(
-                    username=str(username),
-                    mapped=_int_or_zero(_attr(row, "mapped")),
-                    validated=_int_or_zero(_attr(row, "validated")),
-                    bad_imagery=_int_or_zero(_attr(row, "bad_imagery")),
-                    total=_int_or_zero(_attr(row, "total")),
-                )
-            )
+        rows = await db.fetch_all(
+            query=_CONTRIBUTORS_QUERY, values={**values, "limit": _MAX_CONTRIBUTORS}
+        )
+        you_row = await db.fetch_one(
+            query=_YOU_QUERY, values={**values, "user_id": user_id}
+        )
+        day_rows = await db.fetch_all(
+            query=_DAYS_QUERY, values={**values, "limit": _MAX_DAYS}
+        )
     except Exception:
-        logger.exception(f"project {project_id} contributors fetch failed")
+        logger.exception(f"project {project_id} contributions fetch failed")
         return ProjectContributionsEvidence(status="UNAVAILABLE", project_id=project_id)
 
-    days: List[ContributionDay] = []
-    try:
-        day_dto = await ProjectService.get_contribs_by_day(project_id, db)
-        for row in _attr(day_dto, "stats") or []:
-            day = _iso_day(_attr(row, "date"))
-            if not day:
-                continue
-            days.append(
-                ContributionDay(
-                    date=day,
-                    mapped=_int_or_zero(_attr(row, "mapped")),
-                    validated=_int_or_zero(_attr(row, "validated")),
-                )
-            )
-    except Exception:
-        logger.exception(f"project {project_id} by-day contributions failed")
+    def _contributor(row: Any, username: str) -> Contributor:
+        return Contributor(
+            username=username,
+            mapped=_int_or_zero(_attr(row, "mapped")),
+            validated=_int_or_zero(_attr(row, "validated")),
+            bad_imagery=_int_or_zero(_attr(row, "bad_imagery")),
+            total=_int_or_zero(_attr(row, "tasks")),
+        )
 
-    you: Optional[Contributor] = None
-    you_contributed: Optional[bool] = None
-    try:
-        user = await UserModel.get_by_id(user_id, db)
-        username = _attr(user, "username")
-        if username:
-            target = str(username).casefold()
-            you = next(
-                (c for c in contributors if c.username.casefold() == target), None
-            )
-            you_contributed = you is not None
-    except Exception:
-        logger.exception(f"project {project_id} asker lookup failed")
-
+    contributors = tuple(
+        _contributor(row, str(_attr(row, "username")))
+        for row in rows or []
+        if _attr(row, "username")
+    )
+    days = tuple(
+        ContributionDay(
+            date=_iso_day(_attr(row, "day")),
+            mapped=_int_or_zero(_attr(row, "mapped")),
+            validated=_int_or_zero(_attr(row, "validated")),
+            invalidated=_int_or_zero(_attr(row, "invalidated")),
+        )
+        for row in day_rows or []
+        if _iso_day(_attr(row, "day"))
+    )
     return ProjectContributionsEvidence(
         status="OK",
         project_id=project_id,
-        contributors_total=len(contributors),
-        contributors=tuple(contributors),
-        days_total=len(days),
-        days=tuple(days),
-        you=you,
-        you_contributed=you_contributed,
+        contributors_total=(
+            _int_or_zero(_attr(rows[0], "contributors_total")) if rows else 0
+        ),
+        contributors=contributors,
+        days_total=_int_or_zero(_attr(day_rows[0], "days_total")) if day_rows else 0,
+        days=days,
+        you=_contributor(you_row, "you") if you_row is not None else None,
     )

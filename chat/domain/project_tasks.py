@@ -5,168 +5,267 @@ from typing import Any, List, Optional, Tuple
 
 from loguru import logger
 
-from chat.domain._rows import _attr, _int_or_zero, _iso_day
+from chat.domain._rows import _attr, _int_or_none, _int_or_zero
 from chat.domain.auth import authorize_project
-from chat.domain.evidence import DomainStatus, EvidenceBase, safe_value
-
-TASKS_OPERATION = "get_project_tasks"
-TASKS_PROVENANCE = (
-    "ValidatorService.get_mapped_tasks_by_user + task_history INVALIDATED rollup"
+from chat.domain.evidence import DomainStatus, EvidenceBase, quoted
+from chat.domain.task_counts import (
+    INVALIDATED,
+    LOCKED_FOR_VALIDATION,
+    MAPPED,
+    VALIDATED,
 )
 
-# Per-op prompt-size guards for the two task lists.
-_MAX_MAPPED_USERS = 20
-_MAX_INVALIDATED = 20
+TASKS_OPERATION = "get_project_tasks"
+TASKS_PROVENANCE = "tasks + task_history (live, per task)"
+
+_MAX_MAPPERS = 15
+_SAMPLE_TASKS_PER_MAPPER = 5
+_MAX_TASK_IDS = 20
+
+# Who submitted which tasks in this project, and where those tasks stand now.
+# A mapper keeps credit for a submission even after it was invalidated: the
+# history row stays, unlike tasks.mapped_by which an invalidation clears.
+_MAPPERS_QUERY = (
+    """
+    WITH submissions AS (
+        SELECT DISTINCT th.user_id, th.task_id
+        FROM task_history th
+        WHERE th.project_id = :project_id
+          AND th.action = 'STATE_CHANGE'
+          AND th.action_text = 'MAPPED'
+    )
+    SELECT u.username,
+           COUNT(*) AS tasks_submitted,
+           COUNT(*) FILTER (WHERE t.task_status = :validated) AS now_validated,
+           COUNT(*) FILTER (WHERE t.task_status IN (:mapped, :locked_for_validation))
+               AS now_awaiting_validation,
+           COUNT(*) FILTER (WHERE t.task_status = :invalidated) AS now_needs_more_mapping,
+           (array_agg(s.task_id ORDER BY s.task_id))[1:%d] AS sample_tasks,
+           COUNT(*) OVER () AS mappers_total
+    FROM submissions s
+    JOIN tasks t ON t.id = s.task_id AND t.project_id = :project_id
+    JOIN users u ON u.id = s.user_id
+    GROUP BY u.username
+    ORDER BY tasks_submitted DESC, u.username ASC
+    LIMIT :limit
+"""
+    % _SAMPLE_TASKS_PER_MAPPER
+)
+
+# Tasks in one current status, with how often each was ever invalidated.
+_TASKS_IN_STATUS_QUERY = """
+    SELECT t.id AS task_id,
+           (
+               SELECT COUNT(*) FROM task_history th
+               WHERE th.project_id = t.project_id AND th.task_id = t.id
+                 AND th.action = 'STATE_CHANGE' AND th.action_text = 'INVALIDATED'
+           ) AS times_invalidated,
+           COUNT(*) OVER () AS in_status_total
+    FROM tasks t
+    WHERE t.project_id = :project_id AND t.task_status = ANY(:statuses)
+    ORDER BY t.id ASC
+    LIMIT :limit
+"""
+
+_EVER_INVALIDATED_QUERY = """
+    SELECT COUNT(DISTINCT th.task_id) AS n
+    FROM task_history th
+    WHERE th.project_id = :project_id
+      AND th.action = 'STATE_CHANGE'
+      AND th.action_text = 'INVALIDATED'
+"""
 
 
 @dataclass(frozen=True)
-class MappedTaskUser:
+class MapperTasks:
     username: str
-    mapped_task_count: int = 0
-    last_seen: str = ""
+    tasks_submitted: int = 0
+    now_validated: int = 0
+    now_awaiting_validation: int = 0
+    now_needs_more_mapping: int = 0
+    sample_tasks: Tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
-class InvalidatedTask:
+class TaskRef:
     task_id: int
-    invalidated_count: int = 0
+    times_invalidated: int = 0
 
 
 @dataclass(frozen=True)
 class ProjectTasksEvidence(EvidenceBase):
-    """Task-level status for one project: mapped-by-user + invalidations."""
+    """Task-level picture of one project: who mapped what, and what needs work."""
 
     status: DomainStatus
     project_id: int
     operation: str = TASKS_OPERATION
-    mapped_users_total: Optional[int] = None
-    mapped_users: Tuple[MappedTaskUser, ...] = ()
-    invalidated_total: Optional[int] = None
-    invalidated: Tuple[InvalidatedTask, ...] = ()
+    mappers_total: Optional[int] = None
+    mappers: Tuple[MapperTasks, ...] = ()
+    awaiting_validation_total: Optional[int] = None
+    awaiting_validation: Tuple[TaskRef, ...] = ()
+    needs_more_mapping_total: Optional[int] = None
+    needs_more_mapping: Tuple[TaskRef, ...] = ()
+    ever_invalidated_total: Optional[int] = None
     provenance: str = TASKS_PROVENANCE
 
     _CITATION_KIND = "tasks"
-    _CITATION_TITLE = "Project {id} task status"
+    _CITATION_TITLE = "Project {id} tasks"
     _CITATION_HEADING = "project_tasks"
     _CITATION_SOURCE = {
-        "path": "backend/services/validator_service.py",
-        "symbol": "ValidatorService.get_mapped_tasks_by_user",
+        "path": "backend/models/postgis/task.py",
+        "symbol": "Task, TaskHistory",
     }
 
     def _scope_id(self) -> Any:
         return self.project_id
 
+    @staticmethod
+    def _task_list(
+        label: str, total: Optional[int], refs: Tuple[TaskRef, ...]
+    ) -> List[str]:
+        if total is None:
+            return []
+        if not refs:
+            return [f"{label}: none"]
+        head = f"{label}: {total}"
+        if total > len(refs):
+            head += f" (lowest task ids first, showing {len(refs)})"
+        ids = ", ".join(
+            f"#{ref.task_id}"
+            + (
+                f" (invalidated {ref.times_invalidated}x)"
+                if ref.times_invalidated
+                else ""
+            )
+            for ref in refs
+        )
+        return [head, f"  tasks: {ids}"]
+
     def _body_lines(self) -> List[str]:
         lines: List[str] = []
-        if self.mapped_users:
-            shown = self.mapped_users[:_MAX_MAPPED_USERS]
-            label = "mapped_tasks_by_user"
-            if self.mapped_users_total is not None and self.mapped_users_total > len(
-                shown
+        if self.mappers:
+            label = "mappers (most tasks submitted first"
+            if self.mappers_total is not None and self.mappers_total > len(
+                self.mappers
             ):
-                label += f" (top {len(shown)} of {self.mapped_users_total})"
+                label += f", showing {len(self.mappers)} of {self.mappers_total})"
             else:
-                label += f" (complete list, {len(shown)} items)"
+                label += f", complete list, {len(self.mappers)} items)"
             lines.append(label + ":")
-            for position, row in enumerate(shown, start=1):
+            for position, row in enumerate(self.mappers, start=1):
                 line = (
-                    f"{position}. {safe_value(row.username, 64)}"
-                    f" | mapped: {row.mapped_task_count}"
+                    f"{position}. {quoted(row.username, 64)}"
+                    f" | tasks submitted as mapped: {row.tasks_submitted}"
+                    f" | now validated: {row.now_validated}"
+                    f" | now awaiting validation: {row.now_awaiting_validation}"
+                    f" | now sent back for more mapping: {row.now_needs_more_mapping}"
                 )
-                if row.last_seen:
-                    line += f" | last_seen: {row.last_seen}"
+                if row.sample_tasks:
+                    sample = ", ".join(f"#{task}" for task in row.sample_tasks)
+                    more = row.tasks_submitted - len(row.sample_tasks)
+                    line += f" | e.g. tasks {sample}" + (
+                        f" (+{more} more)" if more > 0 else ""
+                    )
                 lines.append(line)
-        elif self.mapped_users_total == 0:
-            lines.append("mapped_tasks_by_user: none yet")
-        if self.invalidated:
-            shown = self.invalidated[:_MAX_INVALIDATED]
-            label = "invalidated_tasks"
-            if self.invalidated_total is not None and self.invalidated_total > len(
-                shown
-            ):
-                label += (
-                    f" (showing {len(shown)} of {self.invalidated_total},"
-                    " by invalidation count)"
-                )
-            else:
-                label += f" (complete list, {len(shown)} items)"
-            lines.append(label + ":")
-            lines.extend(
-                f"{position}. task #{row.task_id}"
-                f" | invalidated {row.invalidated_count} times"
-                for position, row in enumerate(shown, start=1)
+        elif self.mappers_total == 0:
+            lines.append("mappers: nobody has submitted a task as mapped yet")
+        lines.extend(
+            self._task_list(
+                "tasks_awaiting_validation_now",
+                self.awaiting_validation_total,
+                self.awaiting_validation,
             )
-        elif self.invalidated_total == 0:
-            lines.append("invalidated_tasks: none")
+        )
+        lines.extend(
+            self._task_list(
+                "tasks_needing_more_mapping_now (invalidated)",
+                self.needs_more_mapping_total,
+                self.needs_more_mapping,
+            )
+        )
+        if self.ever_invalidated_total is not None:
+            lines.append(
+                "tasks_invalidated_at_least_once_ever: "
+                f"{self.ever_invalidated_total} (history, including tasks fixed since)"
+            )
         return lines
+
+
+async def _tasks_in_status(project_id: int, statuses: List[int], db: Any):
+    rows = await db.fetch_all(
+        query=_TASKS_IN_STATUS_QUERY,
+        values={"project_id": project_id, "statuses": statuses, "limit": _MAX_TASK_IDS},
+    )
+    refs = tuple(
+        TaskRef(
+            task_id=int(_attr(row, "task_id")),
+            times_invalidated=_int_or_zero(_attr(row, "times_invalidated")),
+        )
+        for row in rows or []
+        if _attr(row, "task_id") is not None
+    )
+    total = _int_or_zero(_attr(rows[0], "in_status_total")) if rows else 0
+    return total, refs
 
 
 async def get_project_tasks_evidence(
     user_id: int, project_id: int, db: Any
 ) -> ProjectTasksEvidence:
-    """Authorized read-only task-status summary for one project."""
+    """Authorized read-only task-level summary for one project."""
     status, _project = await authorize_project(user_id, project_id, db)
     if status != "OK":
         return ProjectTasksEvidence(status=status, project_id=project_id)
 
-    from backend.services.validator_service import ValidatorService
-
-    mapped: List[MappedTaskUser] = []
     try:
-        dto = await ValidatorService.get_mapped_tasks_by_user(project_id, db)
-        for row in _attr(dto, "mapped_tasks") or []:
-            username = _attr(row, "username")
-            if not username:
-                continue
-            mapped.append(
-                MappedTaskUser(
-                    username=str(username),
-                    mapped_task_count=_int_or_zero(_attr(row, "mapped_task_count")),
-                    last_seen=_iso_day(_attr(row, "last_seen")),
-                )
-            )
-        mapped.sort(key=lambda row: (-row.mapped_task_count, row.username))
+        mapper_rows = await db.fetch_all(
+            query=_MAPPERS_QUERY,
+            values={
+                "project_id": project_id,
+                "validated": VALIDATED,
+                "mapped": MAPPED,
+                "locked_for_validation": LOCKED_FOR_VALIDATION,
+                "invalidated": INVALIDATED,
+                "limit": _MAX_MAPPERS,
+            },
+        )
+        awaiting_total, awaiting = await _tasks_in_status(
+            project_id, [MAPPED, LOCKED_FOR_VALIDATION], db
+        )
+        needs_total, needs = await _tasks_in_status(project_id, [INVALIDATED], db)
+        ever = await db.fetch_one(
+            query=_EVER_INVALIDATED_QUERY, values={"project_id": project_id}
+        )
     except Exception:
-        logger.exception(f"project {project_id} mapped-tasks fetch failed")
+        logger.exception(f"project {project_id} task summary fetch failed")
         return ProjectTasksEvidence(status="UNAVAILABLE", project_id=project_id)
 
-    invalidated: List[InvalidatedTask] = []
-    invalidated_ok = False
-    try:
-        rows = await db.fetch_all(
-            query="""
-                SELECT th.task_id, COUNT(*) AS cnt
-                FROM task_history th
-                WHERE th.project_id = :project_id
-                  AND th.action = 'STATE_CHANGE'
-                  AND th.action_text = 'INVALIDATED'
-                GROUP BY th.task_id
-                HAVING COUNT(*) > 0
-                ORDER BY cnt DESC, th.task_id ASC
-            """,
-            values={"project_id": project_id},
+    mappers = tuple(
+        MapperTasks(
+            username=str(_attr(row, "username")),
+            tasks_submitted=_int_or_zero(_attr(row, "tasks_submitted")),
+            now_validated=_int_or_zero(_attr(row, "now_validated")),
+            now_awaiting_validation=_int_or_zero(_attr(row, "now_awaiting_validation")),
+            now_needs_more_mapping=_int_or_zero(_attr(row, "now_needs_more_mapping")),
+            sample_tasks=tuple(
+                int(task)
+                for task in (_attr(row, "sample_tasks") or [])
+                if _int_or_none(task) is not None
+            ),
         )
-        invalidated_ok = True
-        for row in rows or []:
-            task_id = _attr(row, "task_id")
-            if task_id is None:
-                continue
-            invalidated.append(
-                InvalidatedTask(
-                    task_id=int(task_id),
-                    invalidated_count=_int_or_zero(_attr(row, "cnt")),
-                )
-            )
-        invalidated.sort(key=lambda row: (-row.invalidated_count, row.task_id))
-    except Exception:
-        logger.exception(f"project {project_id} invalidated-tasks rollup failed")
-
+        for row in mapper_rows or []
+        if _attr(row, "username")
+    )
+    mappers_total = (
+        _int_or_zero(_attr(mapper_rows[0], "mappers_total")) if mapper_rows else 0
+    )
     return ProjectTasksEvidence(
         status="OK",
         project_id=project_id,
-        mapped_users_total=len(mapped),
-        mapped_users=tuple(mapped),
-        # None (unknown) when the rollup failed — never a misleading "none".
-        invalidated_total=len(invalidated) if invalidated_ok else None,
-        invalidated=tuple(invalidated),
+        mappers_total=mappers_total,
+        mappers=mappers,
+        awaiting_validation_total=awaiting_total,
+        awaiting_validation=awaiting,
+        needs_more_mapping_total=needs_total,
+        needs_more_mapping=needs,
+        ever_invalidated_total=_int_or_zero(_attr(ever, "n")),
     )

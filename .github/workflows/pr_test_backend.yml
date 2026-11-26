@@ -8,6 +8,8 @@ on:
       - develop
     paths:
       - "backend/**"
+      - "chat/**"
+      - "migrations/**"
   workflow_dispatch:
 
 jobs:
@@ -32,7 +34,7 @@ jobs:
       - name: Run PEP8 checks
         run: |
           flake8 manage.py backend tests migrations --ignore=E203,W503,F401,E501
-          black --check manage.py backend tests migrations
+          black --check manage.py backend tests migrations chat
 
   pytest-unit:
     uses: hotosm/gh-workflows/.github/workflows/test_compose.yml@3.2.0
@@ -74,4 +76,22 @@ jobs:
       environment: develop
       cache_extra_imgs: |
         "postgis/postgis:14-3.3"
+    secrets: inherit
+
+  # The chat assistant's tests need no database (fakes only); the tokenizer
+  # file is a deploy artifact, so chat/tests/conftest.py counts tokens with
+  # the tiktoken copy litellm bundles when it is absent.
+  pytest-chat:
+    uses: hotosm/gh-workflows/.github/workflows/test_compose.yml@3.2.0
+    with:
+      image_name: ghcr.io/${{ github.repository }}/backend
+      build_context: .
+      build_dockerfile: ./scripts/docker/Dockerfile
+      pre_command: |
+        cp .env tasking-manager.env
+      compose_file: "docker-compose.yml"
+      compose_service: tm-backend
+      compose_command: pytest chat/tests -p no:warnings -p no:cacheprovider
+      example_env_file_path: example.env
+      environment: develop
     secrets: inherit

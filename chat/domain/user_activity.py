@@ -91,12 +91,12 @@ class UserActivityEvidence(EvidenceBase):
             else no_split
         )
         return [
-            f"current_mapping_streak_days: {self.current_streak_days}",
-            f"longest_mapping_streak_days: {self.longest_streak_days}",
-            f"active_days_last_30: {self.active_days_last_30}",
+            f"current_contribution_streak_days: {self.current_streak_days} (consecutive days with mapping or validation, up to today)",
+            f"longest_contribution_streak_days_last_12_months: {self.longest_streak_days}",
+            f"active_days_in_the_last_30_days: {self.active_days_last_30}",
             f"tasks_mapped_all_time: {self.tasks_mapped}",
             f"tasks_validated_all_time: {self.tasks_validated}",
-            f"tasks_invalidated_all_time: {self.tasks_invalidated}",
+            f"invalidations_you_made_as_validator_all_time: {self.tasks_invalidated}",
             f"mapping_share_percent: {mapped_share}",
             f"validation_share_percent: {validation_share}",
         ]
@@ -121,7 +121,7 @@ async def get_user_activity_evidence(user_id: int, db: Any) -> UserActivityEvide
                 active_days.append(day)
 
         current_streak, longest_streak = _streaks(active_days, today)
-        active_last_30 = len([day for day in active_days if (today - day).days <= 30])
+        active_last_30 = len([day for day in active_days if (today - day).days < 30])
 
         stats = None
         username = _attr(user, "username")

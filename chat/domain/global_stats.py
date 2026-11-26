@@ -8,7 +8,7 @@ from aiocache import SimpleMemoryCache
 from loguru import logger
 
 from chat.domain._rows import _attr, _int_or_none
-from chat.domain.evidence import DomainStatus, EvidenceBase, safe_value
+from chat.domain.evidence import DomainStatus, EvidenceBase, as_of_now, safe_value
 from chat.env import env_float
 
 GLOBAL_STATS_OPERATION = "get_global_stats"
@@ -34,12 +34,12 @@ def _global_stats_cache_ttl() -> float:
 
 
 async def _cached_global_stats(db: Any) -> Any:
-    """``StatsService.get_rag_global_stats`` behind a per-worker TTL cache."""
+    """(stats, as_of) from ``StatsService.get_rag_global_stats``, cached per worker."""
     from backend.services.stats_service import StatsService
 
     ttl = _global_stats_cache_ttl()
     if ttl <= 0:
-        return await StatsService.get_rag_global_stats(db)
+        return await StatsService.get_rag_global_stats(db), as_of_now()
     cached = await _GLOBAL_STATS_CACHE.get(_GLOBAL_STATS_KEY)
     if cached is not None:
         return cached
@@ -48,7 +48,7 @@ async def _cached_global_stats(db: Any) -> Any:
         if cached is not None:
             return cached
         # A failure raises before the set, so an error is never cached.
-        stats = await StatsService.get_rag_global_stats(db)
+        stats = (await StatsService.get_rag_global_stats(db), as_of_now())
         await _GLOBAL_STATS_CACHE.set(_GLOBAL_STATS_KEY, stats, ttl=ttl)
         return stats
 
@@ -75,6 +75,7 @@ class GlobalStatsEvidence(EvidenceBase):
     total_campaigns: Optional[int] = None
     top_organisations: Tuple[Tuple[str, int], ...] = ()
     top_campaigns: Tuple[Tuple[str, int], ...] = ()
+    as_of: Optional[str] = None
     provenance: str = GLOBAL_STATS_PROVENANCE
 
     _CONTEXT_FIELD = "user_id"
@@ -94,14 +95,17 @@ class GlobalStatsEvidence(EvidenceBase):
 
     def _body_lines(self) -> List[str]:
         lines = [
+            "scope: the whole Tasking Manager (projects of any status and visibility, all users)",
             f"users_registered: {self.total_users}",
             f"projects_total: {self.total_projects}",
-            f"tasks_mapped_total: {self.tasks_mapped}",
+            f"tasks_mapped_total: {self.tasks_mapped} (mapped or validated)",
             f"tasks_validated_total: {self.tasks_validated}",
-            "freshness: computed live from the current database",
         ]
         if self.total_validators is not None:
-            lines.append(f"validators_total: {self.total_validators}")
+            lines.append(
+                "users_who_validated_the_currently_validated_tasks: "
+                f"{self.total_validators}"
+            )
         if self.mappers_online is not None:
             lines.append(f"mappers_with_locked_tasks_now: {self.mappers_online}")
         if self.total_organisations is not None:
@@ -143,7 +147,7 @@ def _name_counts(
 async def get_global_stats_evidence(user_id: int, db: Any) -> GlobalStatsEvidence:
     """Read-only site-wide counts for the authenticated asker."""
     try:
-        stats = await _cached_global_stats(db)
+        stats, as_of = await _cached_global_stats(db)
 
         top_orgs = _name_counts(
             _attr(stats, "organisations"), "organisation", "projects_created"
@@ -165,6 +169,7 @@ async def get_global_stats_evidence(user_id: int, db: Any) -> GlobalStatsEvidenc
             total_campaigns=_int_or_none(_attr(stats, "total_campaigns")),
             top_organisations=top_orgs,
             top_campaigns=top_campaigns,
+            as_of=as_of,
         )
     except Exception:
         logger.exception(f"user {user_id} global stats fetch failed")

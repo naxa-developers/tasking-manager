@@ -205,16 +205,21 @@ class ProjectRecommendationService:
             db, user
         )
 
-        # Filter out fully completed projects
+        # Only published projects that still need work. The similarity matrix
+        # is cached, so a project unpublished since must not come back here.
         search_query += """
+        AND p.status = :published_status
         AND (p.total_tasks != p.tasks_validated + p.tasks_bad_imagery)
         AND p.id = :project_id
         """
+        params = {**params, "published_status": ProjectStatus.PUBLISHED.value}
 
-        # Limit the number of similar projects to fetch
+        # Limit the number of similar projects to fetch, and how many
+        # candidates are tried to find them (one query each).
         limit = min(limit, len(similar_projects)) if similar_projects else 0
+        max_attempts = max(limit * 5, 25)
         count = 0
-        while len(dto.results) < limit:
+        while len(dto.results) < limit and count < max_attempts:
             try:
                 similar_project_id = similar_projects[count]
             except IndexError:

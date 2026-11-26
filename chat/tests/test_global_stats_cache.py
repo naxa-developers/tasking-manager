@@ -34,7 +34,7 @@ def stats_calls(monkeypatch):
     return calls
 
 
-@pytest.mark.asyncio
+@pytest.mark.anyio
 async def test_global_stats_are_fetched_once_within_the_ttl(
     monkeypatch, stats_calls
 ) -> None:
@@ -49,7 +49,7 @@ async def test_global_stats_are_fetched_once_within_the_ttl(
     assert first.total_projects == second.total_projects == 4
 
 
-@pytest.mark.asyncio
+@pytest.mark.anyio
 async def test_zero_ttl_disables_the_cache(monkeypatch, stats_calls) -> None:
     monkeypatch.setenv("RAG_GLOBAL_STATS_CACHE_TTL", "0")
     await reset_global_stats_cache()
@@ -60,7 +60,7 @@ async def test_zero_ttl_disables_the_cache(monkeypatch, stats_calls) -> None:
     assert stats_calls["n"] == 2
 
 
-@pytest.mark.asyncio
+@pytest.mark.anyio
 async def test_a_failed_fetch_is_not_cached(monkeypatch) -> None:
     monkeypatch.delenv("RAG_GLOBAL_STATS_CACHE_TTL", raising=False)
     await reset_global_stats_cache()

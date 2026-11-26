@@ -26,7 +26,7 @@ from backend.models.postgis.campaign import Campaign, campaign_projects
 from backend.models.postgis.mapping_level import MappingLevel
 from backend.models.postgis.organisation import Organisation
 from backend.models.postgis.project import Project
-from backend.models.postgis.statuses import TaskStatus, UserGender
+from backend.models.postgis.statuses import ProjectStatus, TaskStatus, UserGender
 from backend.models.postgis.task import Task, TaskAction, User
 from backend.models.postgis.utils import timestamp  # noqa: F401
 from backend.services.project_search_service import ProjectSearchService
@@ -228,21 +228,22 @@ class StatsService:
 
     @staticmethod
     async def get_popular_projects(db: Database) -> ProjectSearchResultsDTO:
-        """Get all projects ordered by task history."""
+        """Published projects with the most contributors over the last 90 days.
 
-        # Query to calculate the "popularity" rate based on task history
+        Ranked by distinct users who locked a task for mapping or validation,
+        then by how many locks there were; the ranking order is preserved.
+        """
         popularity_query = """
         SELECT
             th.project_id AS id,
-            COUNT(th.user_id) / EXTRACT(EPOCH FROM SUM(th.action_date::time)) AS rate
+            COUNT(DISTINCT th.user_id) AS contributors,
+            COUNT(*) AS locks
         FROM task_history th
         WHERE th.action_date >= :start_date
-        AND (th.action = :locked_for_mapping OR th.action = :locked_for_validation)
-        AND th.action_text IS NOT NULL
-        AND th.action_text != ''
+        AND th.action IN (:locked_for_mapping, :locked_for_validation)
         GROUP BY th.project_id
-        ORDER BY rate DESC
-        LIMIT 10
+        ORDER BY contributors DESC, locks DESC, th.project_id DESC
+        LIMIT 30
         """
 
         start_date = date.today() - timedelta(days=90)
@@ -252,11 +253,11 @@ class StatsService:
             "locked_for_validation": TaskAction.LOCKED_FOR_VALIDATION.name,
         }
 
-        # Fetch the popular projects based on the rate calculated above
+        # More candidates than shown: private and unpublished ones drop out below.
         popular_projects = await db.fetch_all(popularity_query, params)
-        project_ids = [row["id"] for row in popular_projects]
+        ranked_ids = [row["id"] for row in popular_projects]
 
-        if not project_ids:
+        if not ranked_ids:
             return ProjectSearchResultsDTO(results=[])
 
         # Use the existing `create_search_query` function to fetch detailed project data
@@ -266,22 +267,25 @@ class StatsService:
             _,
             query_params,
         ) = await ProjectSearchService.create_search_query(db)
-        project_query += " AND p.id = ANY(:project_ids)"
-        query_params["project_ids"] = project_ids
+        project_query += " AND p.id = ANY(:project_ids) AND p.status = :published"
+        query_params["project_ids"] = ranked_ids
+        query_params["published"] = ProjectStatus.PUBLISHED.value
 
-        projects = await db.fetch_all(project_query, query_params)
+        rows = await db.fetch_all(project_query, query_params)
+        by_id = {row["id"]: row for row in rows}
+        projects = [by_id[pid] for pid in ranked_ids if pid in by_id][:10]
+        if not projects:
+            return ProjectSearchResultsDTO(results=[])
 
-        # Get total contributors for each project
+        # Contributor counts in the same order as the projects they belong to.
         contrib_counts = await ProjectSearchService.get_total_contributions(
-            project_ids, db
+            [project["id"] for project in projects], db
         )
-        zip_items = zip(projects, contrib_counts)
 
-        # Prepare the final DTO with all project details
         dto = ProjectSearchResultsDTO()
         dto.results = [
             await ProjectSearchService.create_result_dto(p, "en", t, db)
-            for p, t in zip_items
+            for p, t in zip(projects, contrib_counts)
         ]
 
         return dto

@@ -34,7 +34,55 @@ export const updateRagSession = (token, locale, sessionId, payload) => {
     .then((res) => res.data);
 };
 
-export const streamRagSessionChat = (token, locale, sessionId, payload, onDelta, onMeta, onError) => {
+export const rateRagTurn = (token, locale, sessionId, turnId, rating, comment) => {
+  return api(token, locale)
+    .post(`rag/sessions/${sessionId}/turns/${turnId}/feedback`, {
+      rating,
+      ...(comment ? { comment } : {}),
+    })
+    .then((res) => res.data);
+};
+
+// Parse a Server-Sent Events byte stream. An event's name ("event:") applies
+// to the data lines after it until the blank line that ends the event, even
+// when the two lines arrive in different network chunks.
+export const createSseParser = (onEvent) => {
+  let buffer = '';
+  let event = 'message';
+  return (text) => {
+    buffer += text;
+    const lines = buffer.split('\n');
+    buffer = lines.pop() || '';
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (trimmed === '') {
+        event = 'message';
+      } else if (trimmed.startsWith('event:')) {
+        event = trimmed.slice(6).trim();
+      } else if (trimmed.startsWith('data:')) {
+        const payloadStr = trimmed.slice(5).trim();
+        let data = {};
+        try {
+          data = JSON.parse(payloadStr);
+        } catch (e) {
+          data = { raw: payloadStr };
+        }
+        onEvent(event, data);
+      }
+    }
+  };
+};
+
+export const streamRagSessionChat = (
+  token,
+  locale,
+  sessionId,
+  payload,
+  onDelta,
+  onMeta,
+  onError,
+  onStatus,
+) => {
   // Server-Sent Events streaming via fetch (XHR/fetch-based, not EventSource,
   // so we can POST a JSON body).
   const baseURL = typeof API_URL === 'string' ? API_URL : API_URL.toString();
@@ -56,8 +104,8 @@ export const streamRagSessionChat = (token, locale, sessionId, payload, onDelta,
         let message = errText || `Request failed (${res.status})`;
         try {
           // API errors carry a human-readable "Error" field (e.g. 422
-          // RAGQuestionTooLong / 503 RAGRetrievalFailed); surface it instead
-          // of the raw JSON body.
+          // RAGQuestionTooLong / 503 RAGBusy); surface it instead of the raw
+          // JSON body.
           const parsed = JSON.parse(errText);
           message = parsed.Error || parsed.detail || message;
         } catch (e) {
@@ -67,37 +115,23 @@ export const streamRagSessionChat = (token, locale, sessionId, payload, onDelta,
       }
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
-      let buffer = '';
+      const feed = createSseParser((event, data) => {
+        if (event === 'meta') {
+          onMeta && onMeta(data);
+        } else if (event === 'status') {
+          onStatus && onStatus(data);
+        } else if (event === 'error') {
+          onError && onError(data.error || data);
+        } else if (event === 'done') {
+          // no-op
+        } else {
+          onDelta && onDelta(data.delta || '');
+        }
+      });
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        const lines = buffer.split('\n');
-        buffer = lines.pop() || '';
-        let event = 'message';
-        for (const line of lines) {
-          const trimmed = line.trim();
-          if (trimmed.startsWith('event:')) {
-            event = trimmed.slice(6).trim();
-          } else if (trimmed.startsWith('data:')) {
-            const payloadStr = trimmed.slice(5).trim();
-            let data = {};
-            try {
-              data = JSON.parse(payloadStr);
-            } catch (e) {
-              data = { raw: payloadStr };
-            }
-            if (event === 'meta') {
-              onMeta && onMeta(data);
-            } else if (event === 'error') {
-              onError && onError(data.error || data);
-            } else if (event === 'done') {
-              // no-op
-            } else {
-              onDelta && onDelta(data.delta || '');
-            }
-          }
-        }
+        feed(decoder.decode(value, { stream: true }));
       }
     })
     .catch((err) => {

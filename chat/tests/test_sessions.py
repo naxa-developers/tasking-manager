@@ -84,34 +84,34 @@ def test_history_keeps_only_the_newest_turns() -> None:
     assert history[0]["content"] == f"q{20 - sessions.MAX_CONTEXT_TURNS}"
 
 
-@pytest.mark.asyncio
+@pytest.mark.anyio
 async def test_owned_session_rejects_a_foreign_id() -> None:
     db = FakeDB(owned_row=None)
     with pytest.raises(sessions.SessionNotFound):
         await sessions.get_session(5, 7, db)
 
 
-@pytest.mark.asyncio
+@pytest.mark.anyio
 async def test_owned_session_rejects_an_anonymous_caller() -> None:
     db = FakeDB(owned_row=ROW)
     with pytest.raises(sessions.SessionNotFound):
         await sessions.get_session(5, None, db)
 
 
-@pytest.mark.asyncio
+@pytest.mark.anyio
 async def test_owned_session_returns_the_row() -> None:
     db = FakeDB(owned_row=ROW)
     assert (await sessions.get_session(5, 7, db))["id"] == 5
 
 
-@pytest.mark.asyncio
+@pytest.mark.anyio
 async def test_append_turn_refuses_a_foreign_session() -> None:
     db = FakeDB(owned_row=None)
     with pytest.raises(sessions.SessionNotFound):
         await sessions.append_turn(5, 7, "q", "a", db)
 
 
-@pytest.mark.asyncio
+@pytest.mark.anyio
 async def test_append_turn_writes_the_question_and_answer_together() -> None:
     db = FakeDB(
         owned_row=ROW, inserted_row={**ROW, "id": 11, "question": "q", "answer": "a"}
@@ -123,7 +123,7 @@ async def test_append_turn_writes_the_question_and_answer_together() -> None:
     assert any("message_count" in str(v) or True for v in db.executed)
 
 
-@pytest.mark.asyncio
+@pytest.mark.anyio
 async def test_list_turns_requires_ownership() -> None:
     db = FakeDB(owned_row=None, rows=[])
     with pytest.raises(sessions.SessionNotFound):
@@ -160,7 +160,7 @@ def test_turn_dto_tolerates_missing_fields() -> None:
     assert dto.session_id is None
 
 
-@pytest.mark.asyncio
+@pytest.mark.anyio
 async def test_get_turn_by_client_id_returns_owned_turn() -> None:
     db = FakeDB(
         owned_row=ROW,

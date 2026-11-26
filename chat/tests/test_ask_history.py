@@ -62,14 +62,14 @@ def _turns(count: int) -> list:
     return [{"role": roles[i % 2], "content": f"m{i}"} for i in range(count)]
 
 
-@pytest.mark.asyncio
+@pytest.mark.anyio
 async def test_bounded_history_reaches_the_pipeline(seen) -> None:
     history = _turns(chat_api.MAX_HISTORY_MESSAGES)
     assert await _ask(history) == 200
     assert seen["history"] == history
 
 
-@pytest.mark.asyncio
+@pytest.mark.anyio
 @pytest.mark.parametrize(
     "history",
     [

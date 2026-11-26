@@ -224,3 +224,33 @@ def neutralize_untrusted(text: str) -> str:
     if detect_injection(cleaned):
         return "[message withheld]"
     return cleaned
+
+
+_LINE_SPACE_RE = re.compile(r"[^\S\n]+")
+_BLANK_LINES_RE = re.compile(r"\n{3,}")
+
+
+def neutralize_untrusted_block(text: str) -> str:
+    """Like ``neutralize_untrusted`` but keeps line breaks.
+
+    For multi-line text whose structure carries meaning (numbered steps, lists in
+    a knowledge-base passage): obfuscation is stripped and injection phrasing is
+    withheld as before, but newlines survive so steps stay steps.
+    """
+    t = unicodedata.normalize("NFKC", text or "")
+    t = _ZERO_WIDTH_RE.sub("", t)
+    t = _CONTROL_RE.sub(" ", t).replace("\r\n", "\n").replace("\r", "\n")
+    t = "\n".join(_LINE_SPACE_RE.sub(" ", line).strip() for line in t.split("\n"))
+    t = _BLANK_LINES_RE.sub("\n\n", t).strip()
+    if detect_injection(t):
+        return "[message withheld]"
+    return t
+
+
+# The prompt's section tags. Untrusted text must never open or close one.
+_FENCE_RE = re.compile(r"</?\s*(evidence|history|question|task)\b[^>]*>", re.I)
+
+
+def escape_fence(text: str) -> str:
+    """Neutralize prompt-fence tags so untrusted text cannot close its section."""
+    return _FENCE_RE.sub(lambda match: f"[{match.group(1)}]", text or "")

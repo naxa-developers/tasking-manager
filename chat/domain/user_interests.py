@@ -47,14 +47,17 @@ class UserInterestsEvidence(EvidenceBase):
         lines: List[str] = []
         if self.rates:
             shown = self.rates[:_MAX_RATES]
-            label = "interest_rates"
+            label = (
+                "interest_mix (share of the projects you contributed to that carry "
+                "each interest, highest first"
+            )
             if len(self.rates) > len(shown):
-                label += f" (top {len(shown)} of {len(self.rates)})"
+                label += f", top {len(shown)} of {len(self.rates)})"
             else:
-                label += f" (complete list, {len(shown)} items)"
+                label += f", complete list, {len(shown)} items)"
             lines.append(label + ":")
             lines.extend(
-                f"{position}. {safe_value(name, 64)}: {rate}"
+                f"{position}. {safe_value(name, 64)}: {round(rate * 100)}%"
                 for position, (name, rate) in enumerate(shown, start=1)
             )
         if self.interests:
@@ -81,9 +84,17 @@ async def get_user_interests_evidence(user_id: int, db: Any) -> UserInterestsEvi
     try:
         dto = await InterestService.compute_contributions_rate(user_id, db)
         rates = tuple(
-            (str(_attr(row, "name")), round(float(_attr(row, "rate") or 0.0), 3))
-            for row in (_attr(dto, "rates") or [])
-            if _attr(row, "name")
+            sorted(
+                (
+                    (
+                        str(_attr(row, "name")),
+                        round(float(_attr(row, "rate") or 0.0), 3),
+                    )
+                    for row in (_attr(dto, "rates") or [])
+                    if _attr(row, "name")
+                ),
+                key=lambda pair: (-pair[1], pair[0]),
+            )
         )
     except Exception:
         logger.exception(f"user {user_id} interest rates fetch failed")

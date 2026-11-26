@@ -81,7 +81,7 @@ def _patch(monkeypatch, *, decision, response=None, domain=None):
     monkeypatch.setattr(pipeline, "_retrieve", fake_retrieve)
 
 
-@pytest.mark.asyncio
+@pytest.mark.anyio
 async def test_injection_is_blocked_without_a_model_call(monkeypatch) -> None:
     generator = _FakeGenerator()
     _patch(monkeypatch, decision=RouteDecision(route="KB"))
@@ -93,7 +93,7 @@ async def test_injection_is_blocked_without_a_model_call(monkeypatch) -> None:
     assert generator.calls == []
 
 
-@pytest.mark.asyncio
+@pytest.mark.anyio
 async def test_kb_turn_generates_from_passages(monkeypatch) -> None:
     generator = _FakeGenerator()
     _patch(monkeypatch, decision=RouteDecision(route="KB"))
@@ -105,7 +105,7 @@ async def test_kb_turn_generates_from_passages(monkeypatch) -> None:
     assert len(generator.calls) == 1
 
 
-@pytest.mark.asyncio
+@pytest.mark.anyio
 async def test_domain_turn_uses_evidence(monkeypatch) -> None:
     generator = _FakeGenerator()
     domain = DomainOutcome(
@@ -127,7 +127,7 @@ async def test_domain_turn_uses_evidence(monkeypatch) -> None:
     assert any(c["id"] == "tm:project:42:stats" for c in turn.citations)
 
 
-@pytest.mark.asyncio
+@pytest.mark.anyio
 async def test_domain_turn_without_evidence_uses_canned_copy(monkeypatch) -> None:
     generator = _FakeGenerator()
     _patch(
@@ -142,7 +142,7 @@ async def test_domain_turn_without_evidence_uses_canned_copy(monkeypatch) -> Non
     assert generator.calls == []
 
 
-@pytest.mark.asyncio
+@pytest.mark.anyio
 async def test_domain_timeout_uses_temporary_copy(monkeypatch) -> None:
     generator = _FakeGenerator()
     _patch(
@@ -156,7 +156,7 @@ async def test_domain_timeout_uses_temporary_copy(monkeypatch) -> None:
     assert turn.reason == "domain_temporary"
 
 
-@pytest.mark.asyncio
+@pytest.mark.anyio
 async def test_both_turn_survives_a_failed_domain_arm(monkeypatch) -> None:
     generator = _FakeGenerator()
     _patch(
@@ -173,7 +173,7 @@ async def test_both_turn_survives_a_failed_domain_arm(monkeypatch) -> None:
     assert turn.candidate_count == 2
 
 
-@pytest.mark.asyncio
+@pytest.mark.anyio
 async def test_no_evidence_returns_low_confidence_without_a_model_call(
     monkeypatch,
 ) -> None:
@@ -190,7 +190,7 @@ async def test_no_evidence_returns_low_confidence_without_a_model_call(
     assert generator.calls == []
 
 
-@pytest.mark.asyncio
+@pytest.mark.anyio
 async def test_anonymous_user_never_reaches_personal_ops(monkeypatch) -> None:
     generator = _FakeGenerator()
     calls: List[Any] = []
@@ -214,7 +214,7 @@ async def test_anonymous_user_never_reaches_personal_ops(monkeypatch) -> None:
     assert turn.route == "KB"
 
 
-@pytest.mark.asyncio
+@pytest.mark.anyio
 async def test_empty_question_is_not_routed(monkeypatch) -> None:
     generator = _FakeGenerator()
     _patch(monkeypatch, decision=RouteDecision(route="KB"))
@@ -223,7 +223,7 @@ async def test_empty_question_is_not_routed(monkeypatch) -> None:
     assert generator.calls == []
 
 
-@pytest.mark.asyncio
+@pytest.mark.anyio
 async def test_out_of_scope_returns_canned_without_retrieval_or_generation(
     monkeypatch,
 ) -> None:
@@ -253,7 +253,7 @@ async def test_out_of_scope_returns_canned_without_retrieval_or_generation(
     assert generator.calls == []
 
 
-@pytest.mark.asyncio
+@pytest.mark.anyio
 async def test_kb_low_relevance_returns_canned_without_generation(monkeypatch) -> None:
     generator = _FakeGenerator()
     _patch(
@@ -267,7 +267,7 @@ async def test_kb_low_relevance_returns_canned_without_generation(monkeypatch) -
     assert generator.calls == []
 
 
-@pytest.mark.asyncio
+@pytest.mark.anyio
 async def test_both_low_kb_still_generates_from_domain(monkeypatch) -> None:
     generator = _FakeGenerator()
     domain = DomainOutcome(
@@ -293,7 +293,7 @@ async def test_both_low_kb_still_generates_from_domain(monkeypatch) -> None:
     assert turn.citations == list(domain.citations)
 
 
-@pytest.mark.asyncio
+@pytest.mark.anyio
 async def test_both_with_low_kb_and_no_domain_returns_canned(monkeypatch) -> None:
     generator = _FakeGenerator()
     _patch(

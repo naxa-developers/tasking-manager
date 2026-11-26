@@ -54,7 +54,7 @@ def _app() -> FastAPI:
     return app
 
 
-@pytest.mark.asyncio
+@pytest.mark.anyio
 async def test_ask_returns_500_when_config_is_missing(monkeypatch) -> None:
     monkeypatch.delenv("LITELLM_MODEL", raising=False)
     monkeypatch.delenv("GENERATION_MODEL", raising=False)
@@ -66,7 +66,7 @@ async def test_ask_returns_500_when_config_is_missing(monkeypatch) -> None:
     assert "configuration" in response.text.lower()
 
 
-@pytest.mark.asyncio
+@pytest.mark.anyio
 async def test_streaming_ask_returns_500_before_sse(monkeypatch) -> None:
     monkeypatch.delenv("LITELLM_MODEL", raising=False)
     monkeypatch.delenv("GENERATION_MODEL", raising=False)
@@ -80,7 +80,7 @@ async def test_streaming_ask_returns_500_before_sse(monkeypatch) -> None:
     assert "text/event-stream" not in response.headers.get("content-type", "")
 
 
-@pytest.mark.asyncio
+@pytest.mark.anyio
 async def test_chat_disabled_returns_404(monkeypatch) -> None:
     monkeypatch.setenv("CHAT_ENABLED", "0")
     transport = ASGITransport(app=_app())

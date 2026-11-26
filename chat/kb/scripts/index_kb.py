@@ -293,7 +293,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             all_embs: List[List[float]] = []
             for i in range(0, len(nodes), batch_size):
                 batch_texts = [
-                    cfg.apply_doc_prefix(n.text) for n in nodes[i : i + batch_size]
+                    cfg.document_text(n.text, n.metadata)
+                    for n in nodes[i : i + batch_size]
                 ]
                 import litellm  # type: ignore
 

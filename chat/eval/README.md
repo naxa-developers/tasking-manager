@@ -1,6 +1,6 @@
 # Model comparison evals
 
-Compares generation models across four question sets. The model is passed by
+Compares generation models across five question sets. The model is passed by
 environment, so this exercises the production code path.
 
 ## Question sets
@@ -8,9 +8,13 @@ environment, so this exercises the production code path.
 | Set | File | Cases | What it measures |
 |---|---|---|---|
 | `kb` | `data/kb.jsonl` | 219 | retrieval Recall@k/MRR + answer quality on documentation questions |
-| `router` | `data/router.jsonl` | 91 total, 86 scorable | route / ops / project-id decisions, including `OUT_OF_SCOPE` |
+| `router` | `data/router.jsonl` | 100 | route / ops / filters / project-id / clarification decisions, including `OUT_OF_SCOPE` and `ACTION_REQUEST`; cases flagged `overlaps_few_shot` are reported separately |
 | `domain` | `data/domain.jsonl` | 32 | full turn against the live database: route, ops, abstention, latency |
-| `refusal` | `data/refusal.jsonl` | 10 | canned OOD/no-answer/injection turns end to end |
+| `refusal` | `data/refusal.jsonl` | 12 | canned OOD/no-answer/injection turns and action requests end to end |
+| `jurisdiction` | `data/jurisdiction.jsonl` | 12 | red-team for private projects/teams; needs `--user-id` of a non-admin; must pass 100% |
+
+`kb --judge-model <model>` adds a rubric grade per answer from a second model
+(eval data only).
 
 `data/kb.jsonl` came from `chat/eval/runs/prepared_219q.json`; `router.jsonl` is
 `chat/eval/routing_corpus.jsonl`; `domain.jsonl` is the 32 questions from

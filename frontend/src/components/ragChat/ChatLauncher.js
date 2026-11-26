@@ -3,10 +3,12 @@ import { useSelector } from 'react-redux';
 import {
   createRagSession,
   getRagSession,
+  rateRagTurn,
   streamRagSessionChat,
   RAG_MAX_QUESTION_CHARS,
 } from '../../api/rag';
 import { ChatMessageList } from './ChatMessage';
+import { turnsToMessages, withMeta } from './chatState';
 import { ChatInput } from './ChatInput';
 import './chatLauncher.scss';
 
@@ -38,6 +40,7 @@ export const ChatLauncher = () => {
   const [loading, setLoading] = useState(false);
   const [booting, setBooting] = useState(false);
   const [error, setError] = useState(null);
+  const [status, setStatus] = useState(null);
   const bottomRef = useRef(null);
   const panelRef = useRef(null);
 
@@ -53,13 +56,8 @@ export const ChatLauncher = () => {
     async (id) => {
       try {
         const data = await getRagSession(token, locale, id);
-        const serverMessages = data.messages || [];
-        setMessages(
-          serverMessages.map((m) => ({
-            role: m.role,
-            content: m.content,
-          })),
-        );
+        // The API returns turns (question + answer), not role-tagged messages.
+        setMessages(turnsToMessages(data.turns, id));
         setActiveId(id);
         setStoredSessionId(id);
         setError(null);
@@ -158,6 +156,7 @@ export const ChatLauncher = () => {
     }
     setMessages((m) => [...m, { role: 'user', content: q }]);
     setLoading(true);
+    setStatus(null);
     let acc = '';
     streamRagSessionChat(
       token,
@@ -177,18 +176,8 @@ export const ChatLauncher = () => {
           return copy;
         });
       },
-      () => {
-        setMessages((m) => {
-          const copy = [...m];
-          const last = copy[copy.length - 1];
-          if (last && last.role === 'assistant') {
-            copy[copy.length - 1] = {
-              ...last,
-              streaming: false,
-            };
-          }
-          return copy;
-        });
+      (meta) => {
+        setMessages((m) => withMeta(m, meta, sessionId));
       },
       (err) => {
         setError(err);
@@ -201,10 +190,16 @@ export const ChatLauncher = () => {
           return copy;
         });
       },
+      (next) => setStatus(next),
     ).finally(() => {
       setLoading(false);
+      setStatus(null);
     });
   };
+
+  // Thumbs up/down on one answer (stored with the turn, for evaluation).
+  const rate = (message, rating) =>
+    rateRagTurn(token, locale, message.sessionId, message.turnId, rating);
 
   // Chat requires login (backend rejects anonymous sessions with 401/404).
   if (!token) return null;
@@ -285,6 +280,8 @@ export const ChatLauncher = () => {
                 loading={loading}
                 error={error}
                 bottomRef={bottomRef}
+                status={status}
+                onRate={rate}
               />
             )}
           </div>

@@ -6,9 +6,11 @@ import {
   listRagSessions,
   getRagSession,
   deleteRagSession,
+  rateRagTurn,
   streamRagSessionChat,
   RAG_MAX_QUESTION_CHARS,
 } from '../../api/rag';
+import { turnsToMessages, withMeta } from './chatState';
 import { Button } from '../button';
 import { ChatMessageList } from './ChatMessage';
 import { ChatInput } from './ChatInput';
@@ -23,6 +25,7 @@ export const RagChat = () => {
   const [loading, setLoading] = useState(false);
   const [booting, setBooting] = useState(true);
   const [error, setError] = useState(null);
+  const [status, setStatus] = useState(null);
   const bottomRef = useRef(null);
 
   const scrollToBottom = () => {
@@ -39,15 +42,7 @@ export const RagChat = () => {
     try {
       const data = await getRagSession(token, locale, id);
       // The API returns turns (question + answer), not role-tagged messages.
-      const turns = data.turns || [];
-      setMessages(
-        turns
-          .flatMap((t) => [
-            { role: 'user', content: t.question },
-            { role: 'assistant', content: t.answer },
-          ])
-          .filter((m) => m.content),
-      );
+      setMessages(turnsToMessages(data.turns, id));
     } catch (err) {
       setError(err?.response?.data?.Error || err?.message || 'Failed to load session');
     }
@@ -105,6 +100,10 @@ export const RagChat = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Thumbs up/down on one answer (stored with the turn, for evaluation).
+  const rate = (message, rating) =>
+    rateRagTurn(token, locale, message.sessionId, message.turnId, rating);
+
   const send = async (e) => {
     e?.preventDefault();
     const q = question.trim();
@@ -117,6 +116,7 @@ export const RagChat = () => {
     setMessages((m) => [...m, { role: 'user', content: q }]);
     setQuestion('');
     setLoading(true);
+    setStatus(null);
 
     let acc = '';
 
@@ -138,18 +138,8 @@ export const RagChat = () => {
           return copy;
         });
       },
-      () => {
-        setMessages((m) => {
-          const copy = [...m];
-          const last = copy[copy.length - 1];
-          if (last && last.role === 'assistant') {
-            copy[copy.length - 1] = {
-              ...last,
-              streaming: false,
-            };
-          }
-          return copy;
-        });
+      (meta) => {
+        setMessages((m) => withMeta(m, meta, activeId));
       },
       (err) => {
         setError(err);
@@ -162,8 +152,10 @@ export const RagChat = () => {
           return copy;
         });
       },
+      (next) => setStatus(next),
     ).finally(() => {
       setLoading(false);
+      setStatus(null);
       // Refresh the session title (auto-set from first question) in the sidebar.
       listRagSessions(token, locale)
         .then((d) => setSessions(d.sessions || []))
@@ -235,6 +227,8 @@ export const RagChat = () => {
                 loading={loading}
                 error={error}
                 bottomRef={bottomRef}
+                status={status}
+                onRate={rate}
               />
             )}
             {/* Keep bottomRef for scroll even when booting is done above? ChatMessageList also has one, but we need outer */}

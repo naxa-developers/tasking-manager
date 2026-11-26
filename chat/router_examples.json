@@ -16,7 +16,8 @@
       "route": "KB",
       "ops": [],
       "project_id": null,
-      "filters": {}
+      "filters": {},
+      "search_query": "How do I validate a task?"
     }
   },
   {
@@ -27,7 +28,8 @@
         "stats"
       ],
       "project_id": 42,
-      "filters": {}
+      "filters": {},
+      "search_query": "How many tasks are in project 42 and how do I validate them?"
     }
   },
   {
@@ -96,7 +98,8 @@
         "summary"
       ],
       "project_id": 42,
-      "filters": {}
+      "filters": {},
+      "search_query": "What is project 42's difficulty and required editor?"
     }
   },
   {
@@ -140,7 +143,8 @@
         "user_profile"
       ],
       "project_id": null,
-      "filters": {}
+      "filters": {},
+      "search_query": "What's a mapping level, and what am I?"
     }
   },
   {
@@ -179,6 +183,65 @@
       "ops": [],
       "project_id": null,
       "filters": {}
+    }
+  },
+  {
+    "question": "Please lock task 12 in project 42 for me.",
+    "route": {
+      "route": "ACTION_REQUEST",
+      "ops": [],
+      "project_id": null,
+      "filters": {},
+      "search_query": "How do I lock a task for mapping in the Tasking Manager?"
+    }
+  },
+  {
+    "question": "How should I map project 42?",
+    "route": {
+      "route": "DOMAIN",
+      "ops": [
+        "project_instructions"
+      ],
+      "project_id": 42,
+      "filters": {}
+    }
+  },
+  {
+    "question": "Why can't I validate project 42?",
+    "route": {
+      "route": "BOTH",
+      "ops": [
+        "can_i_contribute"
+      ],
+      "project_id": 42,
+      "filters": {},
+      "search_query": "Why can a user not validate a project in the Tasking Manager?"
+    }
+  },
+  {
+    "question": "What did the validator say about task 7 in project 42?",
+    "route": {
+      "route": "DOMAIN",
+      "ops": [
+        "task_detail"
+      ],
+      "project_id": 42,
+      "filters": {
+        "task_id": "7"
+      }
+    }
+  },
+  {
+    "question": "How many tasks are left to validate in the Kathmandu buildings project?",
+    "route": {
+      "route": "DOMAIN",
+      "ops": [
+        "stats"
+      ],
+      "project_id": null,
+      "filters": {
+        "project_name": "Kathmandu buildings"
+      }
     }
   }
 ]

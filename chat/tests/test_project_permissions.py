@@ -29,7 +29,7 @@ def _patch_access(monkeypatch, *, manager=False, allowed=False, team=False) -> N
     monkeypatch.setattr(TeamService, "check_team_membership", fake_team)
 
 
-@pytest.mark.asyncio
+@pytest.mark.anyio
 async def test_public_published_project_is_readable(monkeypatch) -> None:
     _patch_access(monkeypatch)
     assert (
@@ -40,7 +40,7 @@ async def test_public_published_project_is_readable(monkeypatch) -> None:
     )
 
 
-@pytest.mark.asyncio
+@pytest.mark.anyio
 async def test_private_project_requires_a_user(monkeypatch) -> None:
     _patch_access(monkeypatch, allowed=True, team=True)
     assert (
@@ -51,7 +51,7 @@ async def test_private_project_requires_a_user(monkeypatch) -> None:
     )
 
 
-@pytest.mark.asyncio
+@pytest.mark.anyio
 async def test_private_project_denied_without_relationship(monkeypatch) -> None:
     _patch_access(monkeypatch)
     assert (
@@ -60,7 +60,7 @@ async def test_private_project_denied_without_relationship(monkeypatch) -> None:
     )
 
 
-@pytest.mark.asyncio
+@pytest.mark.anyio
 async def test_private_project_allowed_user(monkeypatch) -> None:
     _patch_access(monkeypatch, allowed=True)
     assert (
@@ -69,7 +69,7 @@ async def test_private_project_allowed_user(monkeypatch) -> None:
     )
 
 
-@pytest.mark.asyncio
+@pytest.mark.anyio
 async def test_private_project_team_member(monkeypatch) -> None:
     _patch_access(monkeypatch, team=True)
     assert (
@@ -78,7 +78,7 @@ async def test_private_project_team_member(monkeypatch) -> None:
     )
 
 
-@pytest.mark.asyncio
+@pytest.mark.anyio
 async def test_private_project_manager(monkeypatch) -> None:
     _patch_access(monkeypatch, manager=True)
     assert (
@@ -87,7 +87,7 @@ async def test_private_project_manager(monkeypatch) -> None:
     )
 
 
-@pytest.mark.asyncio
+@pytest.mark.anyio
 async def test_draft_project_requires_manager(monkeypatch) -> None:
     _patch_access(monkeypatch, allowed=True, team=True)
     assert (
@@ -98,7 +98,7 @@ async def test_draft_project_requires_manager(monkeypatch) -> None:
     )
 
 
-@pytest.mark.asyncio
+@pytest.mark.anyio
 async def test_draft_project_manager_can_read(monkeypatch) -> None:
     _patch_access(monkeypatch, manager=True)
     assert (
@@ -109,6 +109,6 @@ async def test_draft_project_manager_can_read(monkeypatch) -> None:
     )
 
 
-@pytest.mark.asyncio
+@pytest.mark.anyio
 async def test_missing_visibility_fields_fail_closed() -> None:
     assert await ProjectService.can_user_read_project({"id": 7}, 5, object()) is False

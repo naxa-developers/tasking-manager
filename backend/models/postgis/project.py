@@ -1439,26 +1439,16 @@ class Project(Base):
 
         project_id = project_row["id"]
 
-        # Mapping editors
-        if project_row.mapping_editors:
-            mapping_editors = (
-                [
-                    Editors(mapping_editor).name
-                    for mapping_editor in project_row.mapping_editors
-                ]
-                if project_row["mapping_editors"]
-                else []
-            )
-        # Validation editors
-        if project_row.validation_editors:
-            validation_editors = (
-                [
-                    Editors(validation_editor).name
-                    for validation_editor in project_row["validation_editors"]
-                ]
-                if project_row["validation_editors"]
-                else []
-            )
+        # Mapping and validation editors; an empty list must not leave the
+        # names unbound (UnboundLocalError on projects without editors).
+        mapping_editors = [
+            Editors(mapping_editor).name
+            for mapping_editor in (project_row["mapping_editors"] or [])
+        ]
+        validation_editors = [
+            Editors(validation_editor).name
+            for validation_editor in (project_row["validation_editors"] or [])
+        ]
         summary = ProjectSummary(
             project_id=project_id,
             mapping_editors=mapping_editors,

@@ -7,7 +7,7 @@ from loguru import logger
 
 from chat.env import env_int
 from chat.domain._rows import _attr, _iso_day
-from chat.domain.evidence import DomainStatus, EvidenceBase, safe_value
+from chat.domain.evidence import DomainStatus, EvidenceBase, quoted, safe_value
 
 CREATED_PROJECTS_OPERATION = "get_user_projects_created"
 # ``projects.author_id`` is what the backend's createdByMe filter resolves to.
@@ -21,7 +21,7 @@ _PREFERRED_LOCALE = "en"
 
 def _max_projects() -> Optional[int]:
     """Optional render cap for the authored-projects list."""
-    cap = env_int("RAG_MAX_USER_PROJECTS", 0)
+    cap = env_int("RAG_MAX_USER_PROJECTS", 20)
     return cap if cap > 0 else None
 
 
@@ -74,18 +74,18 @@ class UserCreatedProjectsEvidence(EvidenceBase):
         if self.projects:
             cap = _max_projects()
             shown = self.projects if cap is None else self.projects[:cap]
-            label = "recent_created_projects"
+            label = "your_created_projects (newest first, any status"
             if (
                 self.projects_created_by_you is not None
                 and self.projects_created_by_you > len(shown)
             ):
-                label += f" (showing {len(shown)} of {self.projects_created_by_you})"
+                label += f", showing {len(shown)} of {self.projects_created_by_you})"
             else:
                 # A numbered, complete list: small models enumerate it reliably.
-                label += f" (complete list, {len(shown)} items)"
+                label += f", complete list, {len(shown)} items)"
             lines.append(label + ":")
             for position, project in enumerate(shown, start=1):
-                name = safe_value(project.name, 80) if project.name else ""
+                name = quoted(project.name, 80) if project.name else ""
                 parts = [f"#{project.project_id}" + (f" {name}" if name else "")]
                 if project.status:
                     parts.append(f"status: {safe_value(project.status, 32)}")
@@ -93,7 +93,7 @@ class UserCreatedProjectsEvidence(EvidenceBase):
                     parts.append(f"created: {safe_value(project.created, 32)}")
                 lines.append(f"{position}. " + " | ".join(parts))
         elif self.projects_created_by_you == 0:
-            lines.append("recent_created_projects: none")
+            lines.append("your_created_projects: none")
         return lines
 
 

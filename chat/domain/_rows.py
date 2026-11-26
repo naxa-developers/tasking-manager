@@ -5,11 +5,22 @@ from typing import Any, List, Optional, Tuple
 
 
 def _attr(obj: Any, name: str) -> Any:
-    """Read a field off a DTO/ORM object or mapping; None when absent."""
+    """Read a field off a DTO/ORM object, a database row or a mapping.
+
+    Database rows are read by column name first: a row object also has
+    methods, and ``getattr(row, "count")`` returns ``Sequence.count`` rather
+    than a column called ``count``.
+    """
     if obj is None:
         return None
     if isinstance(obj, dict):
         return obj.get(name)
+    mapping = getattr(obj, "_mapping", None)
+    if mapping is not None:
+        try:
+            return mapping[name]
+        except (KeyError, TypeError, IndexError):
+            return None
     return getattr(obj, name, None)
 
 

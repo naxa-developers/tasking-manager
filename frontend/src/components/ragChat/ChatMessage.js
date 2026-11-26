@@ -1,7 +1,52 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { marked } from 'marked';
 import DOMPurify from 'dompurify';
+import { statusText } from './chatState';
 import './ChatMessage.css';
+
+// Links the assistant may make clickable. Anything else is shown as plain
+// text: an answer can repeat a link from a user-written project description,
+// and that must not become a one-click phishing link.
+const TRUSTED_LINK_HOSTS = [
+  'hotosm.org',
+  'openstreetmap.org',
+  'learnosm.org',
+  'ohsome-now.heigit.org',
+  'osmcha.org',
+];
+
+export function isTrustedLink(href, ownHost = window.location.host) {
+  if (!href) return false;
+  if (href.startsWith('/') && !href.startsWith('//')) return true; // same site
+  if (href.startsWith('#')) return true;
+  let url;
+  try {
+    url = new URL(href);
+  } catch (e) {
+    return false;
+  }
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') return false;
+  const host = url.host.toLowerCase();
+  if (host === ownHost) return true;
+  return TRUSTED_LINK_HOSTS.some((h) => host === h || host.endsWith(`.${h}`));
+}
+
+// Unwrap untrusted links (keep their text); open trusted external ones in a
+// new tab without giving the target page a handle on this one.
+export function restrictLinks(html, ownHost) {
+  const doc = new DOMParser().parseFromString(`<div>${html}</div>`, 'text/html');
+  const root = doc.body.firstChild;
+  root.querySelectorAll('a').forEach((a) => {
+    const href = a.getAttribute('href') || '';
+    if (!isTrustedLink(href, ownHost)) {
+      a.replaceWith(doc.createTextNode(a.textContent));
+    } else if (/^https?:/i.test(href)) {
+      a.setAttribute('target', '_blank');
+      a.setAttribute('rel', 'noopener noreferrer');
+    }
+  });
+  return root.innerHTML;
+}
 
 export const GREETING =
   'Hi! I am TMBot, your Tasking Manager assistant. Ask me about mapping, validation, project creation, permissions, or task states.';
@@ -40,9 +85,6 @@ function normalizeSteps(raw) {
     display = display.replace(/\n\n+/g, '\n').trim();
     display = display.replace(/([^\n])\n(1\. |Step 1:)/, '$1\n\n$2');
     display = display.replace(/\n{3,}/g, '\n\n');
-  }
-  if (display.toLowerCase().includes('filter') && display.includes('Country')) {
-    display = display.replace(/\bCountry\b/g, 'location').replace(/\bcountry\b/g, 'location');
   }
   // A closing sentence on a bare single newline right after the final list
   // item ("...select a location.\nThis will help you...") would otherwise
@@ -103,18 +145,92 @@ function renderContent(raw) {
       'style',
     ],
     FORBID_ATTR: ['srcset', 'style'],
-    ALLOWED_URI_REGEXP: /^(?:https?:|mailto:|tel:|#|\/)/i,
+    ALLOWED_URI_REGEXP: /^(?:https?:|#|\/)/i,
   });
+  const safe = restrictLinks(html);
   return (
     <div
       className="rag-markdown"
       // eslint-disable-next-line react/no-danger
-      dangerouslySetInnerHTML={{ __html: html }}
+      dangerouslySetInnerHTML={{ __html: safe }}
     />
   );
 }
 
-export const ChatMessage = ({ message }) => {
+function Sources({ sources }) {
+  if (!sources || sources.length === 0) return null;
+  const docs = [];
+  const seen = new Set();
+  sources
+    .filter((s) => s.kind === 'doc')
+    .forEach((s) => {
+      if (!seen.has(s.title)) {
+        seen.add(s.title);
+        docs.push(s);
+      }
+    });
+  const live = sources.filter((s) => s.kind === 'live');
+  return (
+    <div className="f7 mt2 o-80" data-testid="chat-sources">
+      <span className="b">Sources: </span>
+      {docs.map((s) => (
+        <span key={`d${s.n}`} className="mr2">
+          [{s.n}] {s.title}
+        </span>
+      ))}
+      {live.map((s) => (
+        <span key={`l${s.title}`} className="mr2">
+          Live Tasking Manager data: {s.title}
+        </span>
+      ))}
+    </div>
+  );
+}
+
+function Feedback({ message, onRate }) {
+  const [sent, setSent] = useState(message.feedback || null);
+  const [failed, setFailed] = useState(false);
+  if (!onRate || !message.turnId || !message.sessionId || message.streaming) return null;
+  const rate = async (rating) => {
+    setFailed(false);
+    try {
+      await onRate(message, rating);
+      setSent(rating);
+    } catch (e) {
+      setFailed(true);
+    }
+  };
+  return (
+    <div className="f7 mt2 o-70" data-testid="chat-feedback">
+      {sent ? (
+        <span>Thanks for the feedback.</span>
+      ) : (
+        <>
+          <span className="mr2">Was this helpful?</span>
+          <button
+            type="button"
+            className="bn bg-transparent pointer mr1"
+            aria-label="Helpful"
+            onClick={() => rate('up')}
+          >
+            👍
+          </button>
+          <button
+            type="button"
+            className="bn bg-transparent pointer"
+            aria-label="Not helpful"
+            onClick={() => rate('down')}
+          >
+            👎
+          </button>
+          {failed && <span className="red ml2">Could not save, try again.</span>}
+        </>
+      )}
+    </div>
+  );
+}
+
+export const ChatMessage = ({ message, onRate }) => {
   const m = message;
   return (
     <div
@@ -128,18 +244,22 @@ export const ChatMessage = ({ message }) => {
         {renderContent(m.content)}
         {m.streaming && <span className="o-60"> ▌</span>}
       </div>
+      {m.role === 'assistant' && !m.streaming && <Sources sources={m.sources} />}
+      {m.role === 'assistant' && <Feedback message={m} onRate={onRate} />}
     </div>
   );
 };
 
-export const ChatMessageList = ({ messages, loading, error, bottomRef }) => {
+export const ChatMessageList = ({ messages, loading, error, bottomRef, status, onRate }) => {
   const list = messages.length === 0 ? [{ role: 'assistant', content: GREETING }] : messages;
+  const last = list[list.length - 1];
+  const answering = last && last.role === 'assistant' && last.streaming;
   return (
     <>
       {list.map((m, i) => (
-        <ChatMessage key={i} message={m} />
+        <ChatMessage key={i} message={m} onRate={onRate} />
       ))}
-      {loading && <div className="f6 i o-60 pa2">Thinking…</div>}
+      {loading && !answering && <div className="f6 i o-60 pa2">{statusText(status)}</div>}
       {error && <div className="f7 red pa2 bg-washed-red br1">{error}</div>}
       <div ref={bottomRef} />
     </>

@@ -32,3 +32,17 @@ MISSING_DETAIL_ANSWER = (
 GENERATION_FAILED_ANSWER = (
     "I couldn't put an answer together just now. Please try again in a moment."
 )
+
+# The user asked the assistant to do something in the Tasking Manager. It can
+# only read and explain: the preface says so, then the docs explain how.
+ACTION_REQUEST_PREFACE = (
+    "I can't make changes in the Tasking Manager for you — I can only look things "
+    "up and explain them. Here is how you can do it yourself:"
+)
+
+ACTION_REQUEST_ANSWER = (
+    "I can't make changes in the Tasking Manager for you — I can only look things "
+    "up and explain them. I couldn't find instructions for that in the knowledge "
+    "base; the project page and the Learn section of the Tasking Manager show the "
+    "available actions."
+)

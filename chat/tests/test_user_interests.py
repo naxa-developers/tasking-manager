@@ -8,7 +8,7 @@ from backend.services.interests_service import InterestService
 from chat.domain.user_interests import get_user_interests_evidence
 
 
-@pytest.mark.asyncio
+@pytest.mark.anyio
 async def test_lists_the_asker_s_own_interests(monkeypatch) -> None:
     seen = {}
 
@@ -37,7 +37,7 @@ async def test_lists_the_asker_s_own_interests(monkeypatch) -> None:
     assert "1. Disasters" in body
 
 
-@pytest.mark.asyncio
+@pytest.mark.anyio
 async def test_user_without_selected_interests_says_none(monkeypatch) -> None:
     async def fake_rates(user_id, db):
         return SimpleNamespace(rates=[])

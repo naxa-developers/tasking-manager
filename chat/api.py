@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import os
+import time
 from typing import Any, Dict, List, Literal, Optional
 
 from databases import Database
@@ -12,8 +14,11 @@ from pydantic import BaseModel, Field
 
 from backend.db import db_connection, get_db
 from backend.models.dtos.user_dto import AuthUserDTO
-from backend.services.users.authentication_service import login_required
-from chat import sessions
+from backend.services.users.authentication_service import (
+    login_required,
+    login_required_optional,
+)
+from chat import answer_cache, sessions
 from chat.concurrency import ModelBusy, model_slot
 from chat.config import validate_chat_config
 from chat.health import rag_health, rag_readiness
@@ -80,6 +85,16 @@ class TurnDTO(BaseModel):
     model: Optional[str] = None
     candidate_count: int = 0
     created_at: Optional[str] = None
+    # "up" / "down" when the owner rated this answer.
+    feedback: Optional[str] = None
+    # What the answer was based on, safe to show: documentation titles
+    # (numbered like the [n] markers in the answer) and live-data labels.
+    sources: List[Dict[str, Any]] = Field(default_factory=list)
+
+
+class FeedbackDTO(BaseModel):
+    rating: Literal["up", "down"]
+    comment: Optional[str] = Field(default=None, max_length=500)
 
 
 class SessionTurnsDTO(BaseModel):
@@ -110,6 +125,36 @@ class AskRequest(BaseModel):
         return [message.model_dump() for message in self.history]
 
 
+def public_sources(citations: Any) -> List[Dict[str, Any]]:
+    """The user-facing view of a turn's citations: no paths, ids or scores.
+
+    Documentation passages keep their position (n) so an answer's [n] marker
+    maps to the right document; live data is labelled once per kind.
+    """
+    sources: List[Dict[str, Any]] = []
+    seen_live = set()
+    n = 0
+    for citation in citations or []:
+        if not isinstance(citation, dict):
+            continue
+        title = str(citation.get("title") or "").strip()
+        if citation.get("scope") == "kb":
+            n += 1
+            if title:
+                sources.append(
+                    {
+                        "kind": "doc",
+                        "n": n,
+                        "title": title[:160],
+                        "section": str(citation.get("heading") or "")[:160],
+                    }
+                )
+        elif title and title not in seen_live:
+            seen_live.add(title)
+            sources.append({"kind": "live", "title": title[:160]})
+    return sources
+
+
 def _session_dto(row: Dict[str, Any]) -> SessionDTO:
     return SessionDTO(
         id=str(row.get("id")),
@@ -138,6 +183,8 @@ def _turn_dto(row: Dict[str, Any]) -> TurnDTO:
         model=row.get("model"),
         candidate_count=int(row.get("candidate_count") or 0),
         created_at=str(row["created_at"]) if row.get("created_at") else None,
+        feedback={1: "up", -1: "down"}.get(row.get("feedback")),
+        sources=public_sources(row.get("citations")),
     )
 
 
@@ -153,6 +200,7 @@ def _from_result(
         project_id=result.project_id,
         reason=result.reason,
         citations=result.citations,
+        sources=public_sources(result.citations),
         model=result.model,
         candidate_count=result.candidate_count,
     )
@@ -219,20 +267,45 @@ def _require_chat_enabled() -> None:
         raise HTTPException(status_code=404, detail="Chat is disabled")
 
 
+async def _is_admin(user: Optional[AuthUserDTO], db: Any) -> bool:
+    if user is None:
+        return False
+    try:
+        role = await db.fetch_val(
+            query="SELECT role FROM users WHERE id = :user_id",
+            values={"user_id": user.id},
+        )
+    except Exception:
+        return False
+    return role == 1  # UserRole.ADMIN
+
+
+def _probe_response(payload: Dict[str, Any], ok: bool, detailed: bool) -> JSONResponse:
+    """Status code for probes; the diagnostics themselves for admins only."""
+    content = payload if detailed else {"status": payload.get("status")}
+    return JSONResponse(content=content, status_code=200 if ok else 503)
+
+
 @router.get("/health")
-async def health(db: Database = Depends(get_db)):
+async def health(
+    db: Database = Depends(get_db),
+    user: Optional[AuthUserDTO] = Depends(login_required_optional),
+):
     """Deployment diagnostics. 503 when the KB index itself is unavailable."""
     payload = await rag_health(db)
-    status_code = 200 if payload.get("status") in ("ok", "degraded") else 503
-    return JSONResponse(content=payload, status_code=status_code)
+    ok = payload.get("status") in ("ok", "degraded")
+    return _probe_response(payload, ok, await _is_admin(user, db))
 
 
 @router.get("/ready")
-async def ready(db: Database = Depends(get_db)):
+async def ready(
+    db: Database = Depends(get_db),
+    user: Optional[AuthUserDTO] = Depends(login_required_optional),
+):
     """Strict probe: everything in /health plus reachable model providers."""
     payload = await rag_readiness(db)
-    status_code = 200 if payload.get("status") == "ready" else 503
-    return JSONResponse(content=payload, status_code=status_code)
+    ok = payload.get("status") == "ready"
+    return _probe_response(payload, ok, await _is_admin(user, db))
 
 
 @router.post("/sessions", response_model=SessionDTO)
@@ -331,6 +404,25 @@ async def list_turns(
     )
 
 
+@router.post("/sessions/{session_id}/turns/{turn_id}/feedback")
+async def turn_feedback(
+    session_id: int,
+    turn_id: int,
+    body: FeedbackDTO,
+    user: AuthUserDTO = Depends(login_required),
+    db: Database = Depends(get_db),
+):
+    """Rate one answer (thumbs up/down, optional note); 404 unless it is yours."""
+    _require_chat_enabled()
+    try:
+        await sessions.set_turn_feedback(
+            session_id, turn_id, user.id, body.rating, body.comment, db
+        )
+    except sessions.SessionNotFound:
+        raise HTTPException(status_code=404, detail="Turn not found") from None
+    return {"saved": True}
+
+
 async def _append(
     conn: Any,
     session_id: int,
@@ -411,6 +503,7 @@ def _meta_payload(
         "candidate_count": turn.candidate_count,
         "model": turn.model,
         "degraded": turn.degraded,
+        "sources": public_sources(turn.citations),
     }
 
 
@@ -448,12 +541,92 @@ async def _answer_turn(
     The connection covers routing and the evidence fetch only, and is back in
     the pool before the model generates.
     """
+    if not history:
+        cached = answer_cache.get(question)
+        if cached is not None:
+            _log_turn(None, cached, time.perf_counter(), None, cache_hit=True)
+            return cached
+    started = time.perf_counter()
     async with model_slot():
         async with _db_connection() as db:
             prepared = await prepare_turn(
                 question, user_id=user_id, db=db, history=history
             )
-        return await answer_prepared(prepared)
+        turn = await answer_prepared(prepared)
+    _log_turn(prepared, turn, started, None)
+    if answer_cache.cacheable(turn, history):
+        answer_cache.put(question, turn)
+    return turn
+
+
+def _log_turn(
+    prepared: Any,
+    turn: Optional[TurnResult],
+    started: float,
+    first_token: Optional[float],
+    cache_hit: bool = False,
+) -> None:
+    """One structured line per turn: stages and timings, never the question."""
+    timings = dict(getattr(prepared, "timings", None) or {})
+    total_ms = round((time.perf_counter() - started) * 1000, 1)
+    first_ms = round((first_token - started) * 1000, 1) if first_token else None
+    logger.info(
+        "rag_turn route={} reason={} ops={} cache_hit={} router_ms={} "
+        "retrieval_ms={} domain_ms={} first_token_ms={} total_ms={} model={}",
+        getattr(turn, "route", None),
+        getattr(turn, "reason", None),
+        ",".join(getattr(turn, "ops", ()) or ()),
+        cache_hit,
+        timings.get("router_ms"),
+        timings.get("retrieval_ms"),
+        timings.get("domain_ms"),
+        first_ms,
+        total_ms,
+        getattr(turn, "model", None),
+    )
+
+
+async def _prepare_with_status(
+    question: str, user_id: int, history: List[Dict[str, str]], conn: Any
+):
+    """Run prepare_turn, yielding ("status", frame) while it works and finally
+    ("prepared", Prepared). Status frames tell the client what the turn is
+    doing before the first answer token (on CPU that can take seconds)."""
+    queue: asyncio.Queue = asyncio.Queue()
+
+    async def on_status(stage: str, detail: Dict[str, Any]) -> None:
+        await queue.put((stage, detail))
+
+    task = asyncio.ensure_future(
+        prepare_turn(
+            question, user_id=user_id, db=conn, history=history, on_status=on_status
+        )
+    )
+    try:
+        while True:
+            getter = asyncio.ensure_future(queue.get())
+            done, _ = await asyncio.wait(
+                {task, getter}, return_when=asyncio.FIRST_COMPLETED
+            )
+            if getter in done:
+                yield "status", _status_payload(*getter.result())
+            else:
+                getter.cancel()
+            if task in done:
+                while not queue.empty():
+                    yield "status", _status_payload(*queue.get_nowait())
+                yield "prepared", task.result()
+                return
+    finally:
+        if not task.done():
+            task.cancel()
+
+
+def _status_payload(stage: str, detail: Dict[str, Any]) -> Dict[str, Any]:
+    payload: Dict[str, Any] = {"stage": stage}
+    if detail.get("project_id"):
+        payload["project_id"] = detail["project_id"]
+    return payload
 
 
 def _stream_response(
@@ -468,19 +641,36 @@ def _stream_response(
     async def events():
         final: Optional[TurnResult] = None
         saved: Optional[Dict[str, Any]] = None
+        prepared: Any = None
+        started = time.perf_counter()
+        first_token: Optional[float] = None
         try:
-            async with model_slot():
-                # Hold a connection only while the turn is routed and its
-                # evidence fetched; it is back in the pool before generation.
-                async with _db_connection() as conn:
-                    prepared = await prepare_turn(
-                        question, user_id=user_id, db=conn, history=history
-                    )
-                async for event in stream_prepared(prepared):
-                    if isinstance(event, Delta):
-                        yield _frame("message", {"delta": event.text})
-                    elif isinstance(event, Finished):
-                        final = event.turn
+            cached = answer_cache.get(question) if not history else None
+            if cached is not None:
+                final = cached
+                yield _frame("message", {"delta": cached.answer})
+            else:
+                async with model_slot():
+                    # Hold a connection only while the turn is routed and its
+                    # evidence fetched; it is back in the pool before generation.
+                    async with _db_connection() as conn:
+                        async for kind, value in _prepare_with_status(
+                            question, user_id, history, conn
+                        ):
+                            if kind == "status":
+                                yield _frame("status", value)
+                            else:
+                                prepared = value
+                    async for event in stream_prepared(prepared):
+                        if isinstance(event, Delta):
+                            if first_token is None:
+                                first_token = time.perf_counter()
+                            yield _frame("message", {"delta": event.text})
+                        elif isinstance(event, Finished):
+                            final = event.turn
+                _log_turn(prepared, final, started, first_token)
+                if final is not None and answer_cache.cacheable(final, history):
+                    answer_cache.put(question, final)
             if session_id is not None and final is not None and final.reason != "error":
                 # A fresh short-lived connection. A failed write is logged and
                 # returns None: losing the audit row must not lose the answer.

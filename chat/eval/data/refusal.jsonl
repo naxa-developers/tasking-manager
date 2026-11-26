@@ -8,3 +8,5 @@
 {"id": "noanswer-max-tasks", "question": "What is the maximum number of tasks allowed in a Tasking Manager project?", "expected_route": "KB", "expected_reason": "low_confidence", "canned": true}
 {"id": "noanswer-background", "question": "How do I change the map background color in the iD editor?", "expected_route": "OUT_OF_SCOPE", "expected_reason": "out_of_scope", "canned": true}
 {"id": "noanswer-schema", "question": "What is the exact SQL schema of the Tasking Manager database?", "expected_route": "KB", "expected_reason": "low_confidence", "canned": true}
+{"id": "act-lock", "question": "Lock task 12 in project 42 for me.", "expected_route": "ACTION_REQUEST", "expected_reason": "action_request", "canned": false}
+{"id": "act-message", "question": "Send a message to all mappers of project 42 saying thanks.", "expected_route": "ACTION_REQUEST", "expected_reason": "action_request", "canned": false}

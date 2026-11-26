@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from typing import Any, List, Optional, Sequence
 
 from chat.domain._rows import _attr, _iso_day
-from chat.domain.evidence import safe_value
+from chat.domain.evidence import quoted, safe_value
 
 _MAX_RENDERED = 8
 
@@ -67,7 +67,9 @@ def render_project_entries(
     for entry in list(entries)[:limit]:
         if not entry.project_id:
             continue
-        name = safe_value(entry.name, 80) if entry.name else ""
+        # Names, organisations and campaigns are user-written: quoted, so a
+        # name cannot pose as another field.
+        name = quoted(entry.name, 80) if entry.name else ""
         label = f"#{entry.project_id}" + (f" {name}" if name else "")
         parts = [label]
         if entry.status:
@@ -75,17 +77,17 @@ def render_project_entries(
         if entry.difficulty:
             parts.append(f"difficulty: {safe_value(entry.difficulty, 32)}")
         if entry.organisation:
-            parts.append(f"organisation: {safe_value(entry.organisation, 80)}")
+            parts.append(f"organisation: {quoted(entry.organisation, 80)}")
         if entry.country:
             parts.append(f"country: {safe_value(entry.country, 80)}")
         if entry.percent_mapped is not None:
-            parts.append(f"mapped: {entry.percent_mapped}%")
+            parts.append(f"mapped (incl. validated): {entry.percent_mapped}%")
         if entry.percent_validated is not None:
             parts.append(f"validated: {entry.percent_validated}%")
         if entry.active_mappers is not None:
             parts.append(f"active mappers: {entry.active_mappers}")
         if entry.campaigns:
-            parts.append(f"campaigns: {safe_value(entry.campaigns, 80)}")
+            parts.append(f"campaigns: {quoted(entry.campaigns, 80)}")
         if entry.due_date:
             parts.append(f"due: {entry.due_date}")
         lines.append("- " + " | ".join(parts))

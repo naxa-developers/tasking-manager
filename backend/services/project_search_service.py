@@ -156,7 +156,10 @@ class ProjectSearchService:
             params["private"] = False
         if user is not None:
             if user.role != UserRole.ADMIN.value:
-                # Fetch project_ids for user's teams
+                # Fetch project_ids for user's teams. Same rule as opening a
+                # private project (ProjectService.is_user_permitted_to_map):
+                # an *active* membership (not a pending join request) in a
+                # team holding a mapper, validator or project manager role.
                 team_projects_query = """
                 SELECT p.id
                 FROM projects p
@@ -164,9 +167,19 @@ class ProjectSearchService:
                 JOIN teams t ON t.id = pt.team_id
                 JOIN team_members tm ON tm.team_id = t.id
                 WHERE tm.user_id = :user_id
+                AND tm.active = true
+                AND pt.role = ANY(:team_roles)
                 """
                 team_projects = await db.fetch_all(
-                    team_projects_query, {"user_id": user.id}
+                    team_projects_query,
+                    {
+                        "user_id": user.id,
+                        "team_roles": [
+                            TeamRoles.MAPPER.value,
+                            TeamRoles.VALIDATOR.value,
+                            TeamRoles.PROJECT_MANAGER.value,
+                        ],
+                    },
                 )
                 # Fetch project_ids for user's organisations
                 org_projects_query = """
@@ -418,7 +431,10 @@ class ProjectSearchService:
 
         result = await db.fetch_all(query, params)
 
-        return [row["total"] for row in result]
+        # Callers zip this list with their projects, so it must follow the
+        # order of ``project_ids``; GROUP BY returns rows in no fixed order.
+        totals = {row["id"]: row["total"] for row in result}
+        return [totals.get(project_id, 0) for project_id in project_ids]
 
     @staticmethod
     async def get_managed_projects(user_id, db):

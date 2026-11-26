@@ -881,8 +881,22 @@ class UserService:
         )
 
         campaign_tags_set = {row["tag"] for row in campaign_tags}
+        # Only projects worth recommending, filtered *before* the LIMIT:
+        # published, public, not finished, not authored by or already
+        # contributed to by the user. Most urgent first.
+        recommendable = """
+            AND p.status = :published
+            AND p.private = false
+            AND p.total_tasks != p.tasks_validated + p.tasks_bad_imagery
+            AND p.author_id != :user_id
+            AND p.id != ALL(:exclude_ids)
+        """
+        base_values = {
+            "user_id": user["id"],
+            "published": ProjectStatus.PUBLISHED.value,
+        }
         # Get projects with matching campaign tags but exclude user contributions
-        recommended_projects_query = """
+        recommended_projects_query = f"""
             SELECT DISTINCT
                 p.*,
                 o.name AS organisation_name,
@@ -895,33 +909,40 @@ class UserService:
             JOIN campaign_projects cp ON p.id = cp.project_id
             JOIN campaigns c ON cp.campaign_id = c.id
             WHERE c.name = ANY(:campaign_tags)
-            AND p.author_id != :user_id
+            {recommendable}
+            ORDER BY p.priority ASC, p.id DESC
             LIMIT :limit
         """
         recommended_projects = await db.fetch_all(
             query=recommended_projects_query,
             values={
+                **base_values,
                 "campaign_tags": list(campaign_tags_set),
-                "user_id": user["id"],
+                "exclude_ids": contributed_project_ids,
                 "limit": limit,
             },
         )
         # Get only projects matching the user's mapping level if needed
         len_projs = len(recommended_projects)
         if len_projs < limit:
-            remaining_projects_query = """
+            remaining_projects_query = f"""
                 SELECT DISTINCT p.*, o.name AS organisation_name, o.logo AS organisation_logo,
                     u.name AS author_name, u.username AS author_username
                 FROM projects p
                 LEFT JOIN organisations o ON p.organisation_id = o.id
                 LEFT JOIN users u ON u.id = p.author_id
                 WHERE difficulty = :mapping_level
+                {recommendable}
+                ORDER BY p.priority ASC, p.id DESC
                 LIMIT :remaining_limit
             """
             remaining_projects = await db.fetch_all(
                 remaining_projects_query,
                 {
+                    **base_values,
                     "mapping_level": user["mapping_level"],
+                    "exclude_ids": contributed_project_ids
+                    + [project["id"] for project in recommended_projects],
                     "remaining_limit": limit - len_projs,
                 },
             )

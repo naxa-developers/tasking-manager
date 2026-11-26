@@ -8,7 +8,7 @@ from loguru import logger
 
 from backend.models.postgis.utils import html_to_text
 from chat.domain.auth import authorize_project
-from chat.domain.evidence import DomainStatus, EvidenceBase
+from chat.domain.evidence import DomainStatus, EvidenceBase, quoted
 from chat.guard import neutralize_untrusted
 
 CHAT_OPERATION = "get_project_chat"
@@ -42,6 +42,11 @@ def _plain_text(message_html: str, limit: int = CHAT_EXCERPT_CHARS) -> str:
 class ChatMessageEntry:
     username: str
     excerpt: str
+    posted: str = ""
+
+
+def _minute(value: Any) -> str:
+    return value.strftime("%Y-%m-%d %H:%M UTC") if hasattr(value, "strftime") else ""
 
 
 @dataclass(frozen=True)
@@ -66,14 +71,21 @@ class ProjectChatEvidence(EvidenceBase):
 
     def _body_lines(self) -> List[str]:
         lines: List[str] = []
+        # This is the project's "Questions and comments" discussion, not the
+        # comments left on individual tasks.
         if self.message_count is not None:
-            lines.append(f"message_count: {self.message_count}")
+            lines.append(f"project_discussion_messages_total: {self.message_count}")
         if not self.messages:
-            lines.append("messages: none yet")
+            lines.append("project_discussion: no messages yet")
         else:
-            lines.append(f"recent messages ({len(self.messages)}):")
-            for entry in self.messages:
-                lines.append(f"- {entry.username}: {entry.excerpt}")
+            lines.append(
+                f"project_discussion (Questions and comments tab, newest first, {len(self.messages)} shown):"
+            )
+            for position, entry in enumerate(self.messages, start=1):
+                when = f" ({entry.posted})" if entry.posted else ""
+                lines.append(
+                    f"{position}. {quoted(entry.username, 60)}{when}: {quoted(entry.excerpt)}"
+                )
             if all(
                 len(entry.excerpt) < _INSUBSTANTIAL_CHARS for entry in self.messages
             ):
@@ -108,15 +120,18 @@ async def get_project_chat_evidence(
     for msg in getattr(dto, "chat", None) or []:
         if isinstance(msg, dict):
             username, body = msg.get("username"), msg.get("message")
+            posted = msg.get("timestamp")
         else:
             username, body = getattr(msg, "username", None), getattr(
                 msg, "message", None
             )
+            posted = getattr(msg, "timestamp", None)
         if username and body:
             entries.append(
                 ChatMessageEntry(
                     username=_safe_username(str(username)),
                     excerpt=_plain_text(str(body)),
+                    posted=_minute(posted),
                 )
             )
 

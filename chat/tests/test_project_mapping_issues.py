@@ -37,7 +37,7 @@ def test_issue_questions_route_to_mapping_issues_not_annotations() -> None:
     assert "flag" not in OPS_BY_NAME["project_annotations"].instruction.lower()
 
 
-@pytest.mark.asyncio
+@pytest.mark.anyio
 async def test_reads_validator_mapping_issues(monkeypatch) -> None:
     _authorize(monkeypatch)
     db = _FakeDb(
@@ -62,12 +62,14 @@ async def test_reads_validator_mapping_issues(monkeypatch) -> None:
     assert all("task_annotations" not in query for query in db.queries)
     assert evidence.status == "OK"
     body = evidence._body_lines()
-    assert body[0] == "mapping_issues_total: 7 issues on 3 tasks"
+    assert body[0].startswith(
+        "mapping_issues_recorded_by_validators: 7 issues on 3 tasks (history"
+    )
     assert "1. Missed features: 5 issues on 2 tasks" in body
     assert "1. task #12 | Missed features | 3 issues | 2026-11-20" in body
 
 
-@pytest.mark.asyncio
+@pytest.mark.anyio
 async def test_project_without_issues_says_none(monkeypatch) -> None:
     _authorize(monkeypatch)
     evidence = await get_project_mapping_issues_evidence(
@@ -76,7 +78,7 @@ async def test_project_without_issues_says_none(monkeypatch) -> None:
     assert evidence._body_lines() == ["mapping_issues: none recorded by validators"]
 
 
-@pytest.mark.asyncio
+@pytest.mark.anyio
 async def test_unreadable_project_is_not_queried(monkeypatch) -> None:
     _authorize(monkeypatch, status="UNAUTHORIZED")
     db = _FakeDb(totals={"issues": 9, "tasks": 9})

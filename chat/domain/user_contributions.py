@@ -9,21 +9,34 @@ from loguru import logger
 
 from chat.env import env_int
 from chat.domain._rows import _attr, _int_or_zero
-from chat.domain.evidence import DomainStatus, EvidenceBase, safe_value
+from chat.domain.auth import readable_project_ids
+from chat.domain.evidence import DomainStatus, EvidenceBase, quoted
 
 CONTRIBUTION_OPERATION = "get_user_contributions"
 CONTRIBUTION_PROVENANCE = "UserService.get_detailed_stats"
 
 _MAX_MONTHS = 6
-# RAG_MAX_USER_PROJECTS=N (N > 0) caps the contributed-projects list. The
-# stated total always covers every project; the list is marked partial.
+# RAG_MAX_USER_PROJECTS caps the contributed-projects list (default 20). The
+# stated total always covers every readable project; the list is marked partial.
+_DEFAULT_MAX_PROJECTS = 20
 _PREFERRED_LOCALE = "en"
+
+# Tasks currently credited to the asker, per contributed project, in one query.
+_PROJECT_COUNTS_QUERY = """
+    SELECT project_id,
+           COUNT(*) FILTER (WHERE mapped_by = :user_id) AS tasks_mapped,
+           COUNT(*) FILTER (WHERE validated_by = :user_id) AS tasks_validated
+    FROM tasks
+    WHERE project_id = ANY(:project_ids)
+      AND (mapped_by = :user_id OR validated_by = :user_id)
+    GROUP BY project_id
+"""
 _STATUS_ORDER = ("PUBLISHED", "ARCHIVED", "DRAFT")
 
 
 def _max_projects() -> Optional[int]:
     """Optional render cap for the contributed-projects list."""
-    cap = env_int("RAG_MAX_USER_PROJECTS", 0)
+    cap = env_int("RAG_MAX_USER_PROJECTS", _DEFAULT_MAX_PROJECTS)
     return cap if cap > 0 else None
 
 
@@ -87,8 +100,13 @@ class UserContributionEvidence(EvidenceBase):
     validation_hours: Optional[float] = None
     tasks_mapped: Optional[int] = None
     tasks_validated: Optional[int] = None
-    tasks_invalidated: Optional[int] = None
-    # Every contributed project the backend records (users.projects_mapped).
+    # Invalidations the asker performed as a validator (not their own tasks).
+    invalidations_made: Optional[int] = None
+    # What happened to the asker's own mapped tasks at others' hands.
+    tasks_validated_by_others: Optional[int] = None
+    tasks_invalidated_by_others: Optional[int] = None
+    # Contributed projects the asker can still read (users.projects_mapped,
+    # filtered by visibility).
     contributed_projects_total: Optional[int] = None
     projects_by_status: Tuple[Tuple[str, int], ...] = ()
     countries_contributed: Optional[int] = None
@@ -113,29 +131,32 @@ class UserContributionEvidence(EvidenceBase):
 
     @property
     def contributions_total(self) -> Optional[int]:
-        """Task actions performed, all time."""
+        """Task actions the asker performed, all time."""
         parts = [
             value
             for value in (
                 self.tasks_mapped,
                 self.tasks_validated,
-                self.tasks_invalidated,
+                self.invalidations_made,
             )
             if value is not None
         ]
         return sum(parts) if parts else None
 
+    def project_ids(self) -> Tuple[int, ...]:
+        return tuple(p.project_id for p in self.projects if p.project_id is not None)
+
     @staticmethod
     def _project_line(project: ContributionProject) -> str:
-        name = safe_value(project.name, 80) if project.name else ""
+        name = quoted(project.name, 80) if project.name else ""
         parts = [f"#{project.project_id}" + (f" {name}" if name else "")]
         if project.status and project.status != "PUBLISHED":
             parts.append(f"status: {project.status}")
         if project.tasks_mapped is None and project.tasks_validated is None:
             parts.append("no current tasks")
         else:
-            parts.append(f"mapped: {project.tasks_mapped or 0}")
-            parts.append(f"validated: {project.tasks_validated or 0}")
+            parts.append(f"tasks you mapped: {project.tasks_mapped or 0}")
+            parts.append(f"tasks you validated: {project.tasks_validated or 0}")
         return " | ".join(parts)
 
     def _body_lines(self) -> List[str]:
@@ -150,16 +171,27 @@ class UserContributionEvidence(EvidenceBase):
                 breakdown.append(f"{self.tasks_mapped} mapped")
             if self.tasks_validated is not None:
                 breakdown.append(f"{self.tasks_validated} validated")
-            if self.tasks_invalidated is not None:
-                breakdown.append(f"{self.tasks_invalidated} invalidated")
+            if self.invalidations_made is not None:
+                breakdown.append(f"{self.invalidations_made} invalidations you made")
             if breakdown:
                 lines.append(f"contributions_breakdown: {', '.join(breakdown)}")
         if self.tasks_mapped is not None:
             lines.append(f"tasks_mapped_all_time: {self.tasks_mapped}")
         if self.tasks_validated is not None:
             lines.append(f"tasks_validated_all_time: {self.tasks_validated}")
-        if self.tasks_invalidated is not None:
-            lines.append(f"tasks_invalidated_all_time: {self.tasks_invalidated}")
+        if self.invalidations_made is not None:
+            lines.append(
+                f"invalidations_you_made_as_validator_all_time: {self.invalidations_made}"
+            )
+        if self.tasks_validated_by_others is not None:
+            lines.append(
+                f"your_mapped_tasks_validated_by_others: {self.tasks_validated_by_others}"
+            )
+        if self.tasks_invalidated_by_others is not None:
+            lines.append(
+                "your_mapped_tasks_invalidated_by_others: "
+                f"{self.tasks_invalidated_by_others}"
+            )
         if self.contributed_projects_total is not None:
             lines.append(
                 f"contributed_projects_total: {self.contributed_projects_total}"
@@ -189,15 +221,15 @@ class UserContributionEvidence(EvidenceBase):
         if self.projects:
             cap = _max_projects()
             shown = self.projects if cap is None else self.projects[:cap]
-            label = "contributed_projects"
+            label = "contributed_projects (newest projects first"
             if (
                 self.contributed_projects_total is not None
                 and self.contributed_projects_total > len(shown)
             ):
-                label += f" (showing {len(shown)} of {self.contributed_projects_total})"
+                label += f", showing {len(shown)} of {self.contributed_projects_total})"
             else:
                 # A numbered, complete list: small models enumerate it reliably.
-                label += f" (complete list, {len(shown)} items)"
+                label += f", complete list, {len(shown)} items)"
             lines.append(label + ":")
             lines.extend(
                 f"{position}. {self._project_line(project)}"
@@ -226,21 +258,22 @@ async def get_user_contribution_evidence(
 
         stats = await UserService.get_detailed_stats(str(username), db)
 
+        # get_detailed_stats already loads the daily series: reuse it rather
+        # than running the same query twice. Unknown stays unknown, never 0.
+        by_day = _attr(stats, "contributions_by_day")
         months: Tuple[Tuple[str, int], ...] = ()
-        try:
-            by_day = await UserService.get_contributions_by_day(user_id, db)
+        this_month: Optional[Tuple[str, int]] = None
+        last_month: Optional[Tuple[str, int]] = None
+        if by_day is not None:
             months = _monthly_totals(by_day)
-        except Exception:
-            logger.exception(f"user {user_id} daily contributions fetch failed")
-
-        totals = dict(months)
-        today = datetime.date.today()
-        current_key = today.strftime("%Y-%m")
-        previous_key = (today.replace(day=1) - datetime.timedelta(days=1)).strftime(
-            "%Y-%m"
-        )
-        this_month = (current_key, totals.get(current_key, 0))
-        last_month = (previous_key, totals.get(previous_key, 0))
+            totals = dict(months)
+            today = datetime.date.today()
+            current_key = today.strftime("%Y-%m")
+            previous_key = (today.replace(day=1) - datetime.timedelta(days=1)).strftime(
+                "%Y-%m"
+            )
+            this_month = (current_key, totals.get(current_key, 0))
+            last_month = (previous_key, totals.get(previous_key, 0))
 
         # Canonical contributed projects: the append-only array the backend
         # maintains (UserService.get_projects_mapped == users.projects_mapped).
@@ -256,19 +289,29 @@ async def get_user_contribution_evidence(
             array_ok = False
             logger.exception(f"user {user_id} mapped-projects array fetch failed")
 
+        # Only projects the asker can still read are listed or counted: a
+        # private project they lost access to must not be named here.
+        if project_ids:
+            readable = await readable_project_ids(user_id, project_ids, db)
+            project_ids = [pid for pid in project_ids if pid in readable]
+
         # Per-project counts from current tasks, keyed by project id.
         counts: Dict[int, Tuple[int, int]] = {}
-        try:
-            dto = await UserModel.get_mapped_projects(user_id, _PREFERRED_LOCALE, db)
-            for row in _attr(dto, "mapped_projects") or []:
-                pid = _attr(row, "project_id")
-                if pid is not None:
-                    counts[int(pid)] = (
-                        _int_or_zero(_attr(row, "tasks_mapped")),
-                        _int_or_zero(_attr(row, "tasks_validated")),
-                    )
-        except Exception:
-            logger.exception(f"user {user_id} project count fetch failed")
+        if project_ids:
+            try:
+                rows = await db.fetch_all(
+                    query=_PROJECT_COUNTS_QUERY,
+                    values={"user_id": user_id, "project_ids": project_ids},
+                )
+                for row in rows or []:
+                    pid = _attr(row, "project_id")
+                    if pid is not None:
+                        counts[int(pid)] = (
+                            _int_or_zero(_attr(row, "tasks_mapped")),
+                            _int_or_zero(_attr(row, "tasks_validated")),
+                        )
+            except Exception:
+                logger.exception(f"user {user_id} project count fetch failed")
 
         projects: List[ContributionProject] = []
         status_counts: Counter = Counter()
@@ -328,7 +371,9 @@ async def get_user_contribution_evidence(
             validation_hours=_hours(_attr(stats, "time_spent_validating")),
             tasks_mapped=_attr(stats, "tasks_mapped"),
             tasks_validated=_attr(stats, "tasks_validated"),
-            tasks_invalidated=_attr(stats, "tasks_invalidated"),
+            invalidations_made=_attr(stats, "tasks_invalidated"),
+            tasks_validated_by_others=_attr(stats, "tasks_validated_by_others"),
+            tasks_invalidated_by_others=_attr(stats, "tasks_invalidated_by_others"),
             contributed_projects_total=projects_total,
             projects_by_status=tuple(
                 (label, status_counts[label])

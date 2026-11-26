@@ -23,7 +23,7 @@ def test_every_op_resolves_a_callable() -> None:
 
 def test_project_ops_are_project_scoped() -> None:
     for name in PROJECT_OPS:
-        assert OPS_BY_NAME[name].scope == "project"
+        assert OPS_BY_NAME[name].scope in ("project", "project_filter")
 
 
 def test_filter_ops_declare_their_required_keys() -> None:
@@ -49,7 +49,13 @@ def test_each_handler_accepts_the_arguments_its_scope_passes() -> None:
     """Dispatch calls by scope; a mismatch is a TypeError at turn time."""
     import inspect
 
-    expected = {"personal": 2, "project": 3, "optional_project": 3, "filter": 4}
+    expected = {
+        "personal": 2,
+        "project": 3,
+        "optional_project": 3,
+        "filter": 4,
+        "project_filter": 4,
+    }
     for op in OPS:
         signature = inspect.signature(op.load())
         positional = [

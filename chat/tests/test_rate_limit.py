@@ -27,7 +27,7 @@ class _CountingDb:
         return {"count": self.count, "retry_after": 42}
 
 
-@pytest.mark.asyncio
+@pytest.mark.anyio
 async def test_counter_store_error_refuses_the_turn(monkeypatch) -> None:
     monkeypatch.setenv("RAG_CHAT_RATE_LIMIT", "20")
     decision = await check_rate_limit(7, _BrokenDb())
@@ -36,7 +36,7 @@ async def test_counter_store_error_refuses_the_turn(monkeypatch) -> None:
     assert decision.retry_after == UNAVAILABLE_RETRY_SECONDS
 
 
-@pytest.mark.asyncio
+@pytest.mark.anyio
 async def test_turn_over_the_limit_is_refused(monkeypatch) -> None:
     monkeypatch.setenv("RAG_CHAT_RATE_LIMIT", "20")
     decision = await check_rate_limit(7, _CountingDb(21))
@@ -45,7 +45,7 @@ async def test_turn_over_the_limit_is_refused(monkeypatch) -> None:
     assert decision.retry_after == 42
 
 
-@pytest.mark.asyncio
+@pytest.mark.anyio
 async def test_turn_within_the_limit_is_allowed(monkeypatch) -> None:
     monkeypatch.setenv("RAG_CHAT_RATE_LIMIT", "20")
     decision = await check_rate_limit(7, _CountingDb(3))
@@ -72,7 +72,7 @@ def _app() -> FastAPI:
     return app
 
 
-@pytest.mark.asyncio
+@pytest.mark.anyio
 @pytest.mark.parametrize(
     "decision, status, sub_code",
     [

@@ -32,23 +32,45 @@ def test_titles_paths_and_codes_are_stripped() -> None:
     assert "Click Validate." in cleaned
 
 
-def test_learnosm_labels_are_stripped() -> None:
-    assert "LearnOSM" not in clean_passage("LearnOSM TM Mapper Guide — open a task")
+def test_not_covered_annotation_is_stripped_but_learnosm_references_stay() -> None:
+    cleaned = clean_passage(
+        "Not covered in LearnOSM TM guides (secondary) — reset it on openstreetmap.org. "
+        "The LearnOSM Mapper Guide has screenshots."
+    )
+    assert "Not covered" not in cleaned
+    assert cleaned.startswith("reset it on openstreetmap.org.")
+    assert "LearnOSM Mapper Guide" in cleaned
 
 
-def test_markdown_formatting_is_flattened() -> None:
+def test_markdown_emphasis_is_dropped_but_structure_and_web_links_stay() -> None:
     cleaned = clean_passage(
         "## Steps\nClick *Explore Projects* and read [the guide](https://x/y)."
     )
-    assert cleaned == "Steps Click Explore Projects and read the guide."
+    assert cleaned == "Steps\nClick Explore Projects and read [the guide](https://x/y)."
+
+
+def test_links_to_knowledge_base_files_keep_only_their_text() -> None:
+    assert (
+        clean_passage("See [Teams](../../administrator/02-teams.md).") == "See Teams."
+    )
 
 
 def test_bullet_markers_survive() -> None:
     assert clean_passage("* one\n* two").startswith("* one")
 
 
-def test_newlines_collapse_to_single_spaces() -> None:
-    assert clean_passage("a\n\nb   c") == "a b c"
+def test_numbered_steps_keep_their_lines() -> None:
+    cleaned = clean_passage("Steps\n\n1. Lock the task.\n2. Map it.\n3. Submit.")
+    assert cleaned == "Steps\n\n1. Lock the task.\n2. Map it.\n3. Submit."
+
+
+def test_spaces_collapse_within_lines_and_blank_runs_shrink() -> None:
+    assert clean_passage("a\n\n\n\nb   c") == "a\n\nb c"
+
+
+def test_closing_see_also_and_sources_sections_are_dropped() -> None:
+    raw = "Steps\n\nClick Validate.\n\nSee also\n\n- [Teams](../02-teams.md)\n\nSources\n\n- Team service."
+    assert clean_passage(raw) == "Steps\n\nClick Validate."
 
 
 def test_a_passage_of_only_metadata_becomes_empty() -> None:

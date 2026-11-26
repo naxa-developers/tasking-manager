@@ -1,13 +1,16 @@
 from __future__ import annotations
 
 import datetime
+import re
+import unicodedata
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
 from loguru import logger
 
 from chat.domain._rows import _attr
-from chat.domain.evidence import DomainStatus, EvidenceBase
+from chat.domain.countries import find_country
+from chat.domain.evidence import DomainStatus, EvidenceBase, quoted
 from chat.domain.project_entries import (
     ProjectEntry,
     entry_from_dto,
@@ -19,6 +22,7 @@ DISCOVERY_OPERATION = "get_project_search"
 DISCOVERY_PROVENANCE = "ProjectSearchService.search_projects"
 
 _DEFAULT_EXPIRING_DAYS = 14
+_MAX_EXPIRING_DAYS = 90
 _RESULT_LIMIT = 8
 
 
@@ -32,6 +36,9 @@ class ProjectSearchEvidence(EvidenceBase):
     filters: Tuple[Tuple[str, str], ...] = ()
     total_matches: Optional[int] = None
     projects: Tuple[ProjectEntry, ...] = ()
+    # How results are ordered, and anything that differs from what was asked.
+    order: str = "priority (most urgent first)"
+    notes: Tuple[str, ...] = ()
     provenance: str = DISCOVERY_PROVENANCE
 
     _CONTEXT_FIELD = "user_id"
@@ -52,14 +59,21 @@ class ProjectSearchEvidence(EvidenceBase):
     def _body_lines(self) -> List[str]:
         lines: List[str] = []
         summary = filters_summary(dict(self.filters))
-        if summary:
-            lines.append(f"filters: {summary}")
         lines.append(
-            f"matching_projects_total: "
-            f"{self.total_matches if self.total_matches is not None else 0}"
+            f"filters_applied: {summary or 'none (published projects you can see)'}"
         )
+        lines.extend(f"note: {note}" for note in self.notes)
+        total = self.total_matches if self.total_matches is not None else 0
+        lines.append(f"matching_projects_total: {total}")
         if self.projects:
-            lines.append("projects:")
+            shown = min(len(self.projects), _RESULT_LIMIT)
+            label = f"projects (ordered by {self.order}"
+            label += (
+                f", showing {shown} of {total})"
+                if total > shown
+                else ", complete list)"
+            )
+            lines.append(label + ":")
             lines.extend(render_project_entries(self.projects, limit=_RESULT_LIMIT))
         else:
             lines.append("projects: none matched these filters")
@@ -73,8 +87,21 @@ _LEVEL_TO_DIFFICULTY = {
 }
 
 
+def _country_key(name: str) -> str:
+    """Accent-, case- and punctuation-insensitive form of a country name."""
+    text = unicodedata.normalize("NFKD", name or "")
+    text = "".join(ch for ch in text if not unicodedata.combining(ch)).casefold()
+    text = re.sub(r"^the\s+", "", text.strip())
+    return re.sub(r"[^a-z0-9]+", "", text)
+
+
 async def _resolve_country(text: str, db: Any) -> Optional[str]:
-    """Map free text to a canonical project country name, else None."""
+    """The country tag TM stores for the asked country, else None.
+
+    TM's tags come from a geocoder and do not always use the same spelling as
+    the question ("Ivory Coast" vs "Côte d'Ivoire"): both sides are compared
+    by their canonical name and by an accent/punctuation-insensitive key.
+    """
     try:
         from backend.services.tags_service import TagsService
 
@@ -83,14 +110,17 @@ async def _resolve_country(text: str, db: Any) -> Optional[str]:
         logger.exception("country list lookup failed")
         return None
     rows = _attr(countries, "tags") or countries
-    wanted = text.strip().lower()
+    wanted = text.strip()
     if not wanted:
         return None
+    wanted_canonical = find_country(f"in {wanted}") or wanted
+    wanted_keys = {_country_key(wanted), _country_key(wanted_canonical)}
     try:
         for country in rows or []:
-            name = _attr(country, "name") or country
-            if str(name).strip().lower() == wanted:
-                return str(name)
+            name = str(_attr(country, "name") or country)
+            canonical = find_country(f"in {name}") or name
+            if wanted_keys & {_country_key(name), _country_key(canonical)}:
+                return name
     except TypeError:
         return None
     return None
@@ -115,7 +145,7 @@ def _expiring_days(filters: Dict[str, str]) -> int:
         days = int(raw) if raw else _DEFAULT_EXPIRING_DAYS
     except (TypeError, ValueError):
         days = _DEFAULT_EXPIRING_DAYS
-    return max(1, min(days, 90))
+    return max(1, min(days, _MAX_EXPIRING_DAYS))
 
 
 def _build_search_dto(
@@ -147,7 +177,19 @@ def _build_search_dto(
         search.action = "map"
         search.order_by = "percent_mapped"
         search.order_by_type = "ASC"
+    if not search.order_by:
+        # The Explore page's default: most urgent first.
+        search.order_by = "priority"
+        search.order_by_type = "ASC"
     return search
+
+
+def _order_label(search: Any) -> str:
+    if search.order_by == "due_date":
+        return "due date (soonest first)"
+    if search.order_by == "percent_mapped":
+        return "progress (least mapped first: the projects that most need mappers)"
+    return "priority (most urgent first)"
 
 
 async def _run_search(search: Any, user: Any, db: Any):
@@ -168,16 +210,38 @@ async def get_project_search_evidence(
 ) -> ProjectSearchEvidence:
     """Read-only, permission-filtered project discovery for the asker."""
     filters = {k: v for k, v in (filters or {}).items() if v}
+    if filters.get("expiring_days"):
+        # Show the window that was actually searched.
+        filters["expiring_days"] = str(_expiring_days(filters))
+    notes: List[str] = []
     try:
         from backend.models.postgis.user import User as UserModel
 
         country = None
         if filters.get("country"):
             country = await _resolve_country(filters["country"], db)
+            if country is None:
+                # Never run the search without the country and present the
+                # results as that country's.
+                return ProjectSearchEvidence(
+                    status="OK",
+                    user_id=user_id,
+                    filters=tuple(sorted(filters.items())),
+                    total_matches=0,
+                    notes=(
+                        f"no project is tagged with the country {quoted(filters['country'], 60)}",
+                    ),
+                )
+            if country != filters["country"]:
+                filters["country"] = country
 
         difficulty = filters.get("difficulty") or None
         if filters.get("based_on_skill") and not difficulty:
             difficulty = await _difficulty_for_user(user_id, db)
+            if difficulty is None:
+                notes.append(
+                    "could not match your mapping level to a difficulty; showing all difficulties"
+                )
 
         user = await UserModel.get_by_id(user_id, db)
         search = _build_search_dto(filters, country, difficulty)
@@ -185,18 +249,22 @@ async def get_project_search_evidence(
 
         # Exact org/campaign names may miss; fall back to a text search once.
         if results is None and not search.text_search:
-            fallback_text = (
-                filters.get("organisation")
-                or filters.get("campaign")
-                or (filters.get("country") if not country else None)
+            fallback_key = next(
+                (key for key in ("organisation", "campaign") if filters.get(key)), None
             )
-            if fallback_text:
+            if fallback_key:
+                fallback_text = filters[fallback_key]
                 fallback_filters = dict(filters)
                 fallback_filters.pop("organisation", None)
                 fallback_filters.pop("campaign", None)
                 fallback_filters["text_search"] = fallback_text
-                search = _build_search_dto(fallback_filters, None, difficulty)
+                search = _build_search_dto(fallback_filters, country, difficulty)
                 results = await _run_search(search, user, db)
+                notes.append(
+                    f"no {fallback_key} is named exactly {quoted(fallback_text, 80)}; "
+                    "these are projects whose name or description mention it"
+                )
+                filters = fallback_filters
 
         pagination = _attr(results, "pagination") if results is not None else None
         total = _attr(pagination, "total")
@@ -214,6 +282,8 @@ async def get_project_search_evidence(
             filters=tuple(sorted(filters.items())),
             total_matches=int(total) if total is not None else 0,
             projects=entries,
+            order=_order_label(search),
+            notes=tuple(notes),
         )
     except Exception:
         logger.exception(f"user {user_id} project search failed")

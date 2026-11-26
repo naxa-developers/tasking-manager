@@ -20,12 +20,16 @@ PRIVATE_ID = 2
 
 
 class _FakeDb:
-    """Answers the visibility query from ``rows``; any other query gets []."""
+    """Answers the visibility query from ``rows`` and the active-projects
+    query from ``active``; any other query gets []."""
 
-    def __init__(self, rows):
+    def __init__(self, rows, active=()):
         self.rows = rows
+        self.active = list(active)
 
     async def fetch_all(self, query, values=None):
+        if "WITH recent" in query:
+            return self.active
         if "private" in query:
             wanted = set(values["project_ids"])
             return [row for row in self.rows if row["id"] in wanted]
@@ -51,64 +55,69 @@ def _patch_access(monkeypatch, *, allowed: bool) -> None:
     monkeypatch.setattr(TeamService, "check_team_membership", no)
 
 
-@pytest.mark.asyncio
+@pytest.mark.anyio
 async def test_private_project_is_dropped_without_access(monkeypatch) -> None:
     _patch_access(monkeypatch, allowed=False)
     readable = await readable_project_ids(7, [PUBLIC_ID, PRIVATE_ID], _FakeDb(_rows()))
     assert readable == {PUBLIC_ID}
 
 
-@pytest.mark.asyncio
+@pytest.mark.anyio
 async def test_private_project_is_kept_for_an_allowed_user(monkeypatch) -> None:
     _patch_access(monkeypatch, allowed=True)
     readable = await readable_project_ids(7, [PUBLIC_ID, PRIVATE_ID], _FakeDb(_rows()))
     assert readable == {PUBLIC_ID, PRIVATE_ID}
 
 
-@pytest.mark.asyncio
+@pytest.mark.anyio
 async def test_no_ids_skips_the_query() -> None:
     assert await readable_project_ids(7, [None, "x"], object()) == set()
 
 
-@pytest.mark.asyncio
+@pytest.mark.anyio
 async def test_active_projects_hide_private_projects(monkeypatch) -> None:
     _patch_access(monkeypatch, allowed=False)
-
-    async def fake_active(interval, db):
-        return {
-            "features": [
-                {"properties": {"project_id": PUBLIC_ID, "mapping_types": None}},
-                {"properties": {"project_id": PRIVATE_ID, "mapping_types": None}},
-            ]
-        }
-
-    monkeypatch.setattr(ProjectService, "get_active_projects", fake_active)
-    evidence = await get_active_projects_evidence(7, _FakeDb(_rows()))
+    active = [
+        {
+            "id": PRIVATE_ID,
+            "mapping_types": [2],
+            "last_activity": None,
+            "name": "secret",
+        },
+        {
+            "id": PUBLIC_ID,
+            "mapping_types": [1, 2],
+            "last_activity": None,
+            "name": "open",
+        },
+    ]
+    evidence = await get_active_projects_evidence(7, _FakeDb(_rows(), active))
 
     assert evidence.status == "OK"
     assert [entry.project_id for entry in evidence.projects] == [PUBLIC_ID]
     # The count must not reveal that a hidden project exists either.
     assert evidence.active_total == 1
+    assert evidence.projects[0].mapping_types == "roads, buildings"
 
 
-@pytest.mark.asyncio
+@pytest.mark.anyio
 async def test_active_projects_fail_closed_when_visibility_is_unknown(
     monkeypatch,
 ) -> None:
-    async def fake_active(interval, db):
-        return {"features": [{"properties": {"project_id": PRIVATE_ID}}]}
-
     class _BrokenDb:
         async def fetch_all(self, query, values=None):
+            if "WITH recent" in query:
+                return [
+                    {"id": PRIVATE_ID, "mapping_types": None, "last_activity": None}
+                ]
             raise RuntimeError("db down")
 
-    monkeypatch.setattr(ProjectService, "get_active_projects", fake_active)
     evidence = await get_active_projects_evidence(7, _BrokenDb())
     assert evidence.status == "UNAVAILABLE"
     assert evidence.projects == ()
 
 
-@pytest.mark.asyncio
+@pytest.mark.anyio
 async def test_recommendations_hide_private_projects(monkeypatch) -> None:
     _patch_access(monkeypatch, allowed=False)
 

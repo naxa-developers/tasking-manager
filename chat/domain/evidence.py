@@ -1,14 +1,15 @@
 from __future__ import annotations
 
 import os
-from typing import Any, ClassVar, Dict, List, Literal
+from datetime import datetime, timezone
+from typing import Any, ClassVar, Dict, List, Literal, Optional, Tuple
 
-from chat.guard import neutralize_untrusted
+from chat.guard import escape_fence, neutralize_untrusted, neutralize_untrusted_block
 
 DomainStatus = Literal["OK", "UNAUTHORIZED", "NOT_FOUND", "TIMEOUT", "UNAVAILABLE"]
 
 _BLOCK_CHARS_DEFAULT = 2000
-_TRUNCATION = "\n[truncated]"
+_TRUNCATION = "\n[truncated: further items not shown]"
 
 
 def _block_char_limit() -> int:
@@ -24,17 +25,57 @@ def _block_char_limit() -> int:
 
 
 def safe_value(value: Any, limit: int = 0) -> str:
-    """Neutralize one rendered value: no injection text, no newlines."""
-    del limit
-    return neutralize_untrusted(str(value if value is not None else ""))
+    """Neutralize one rendered value: no injection text, newlines or fences.
+
+    ``|`` is the column separator of list rows, so it cannot appear inside a
+    value (a project named "x | status: ARCHIVED" must not forge a column).
+    ``limit`` > 0 truncates to that many characters.
+    """
+    text = neutralize_untrusted(str(value if value is not None else ""))
+    text = escape_fence(text).replace("|", "/")
+    if limit > 0 and len(text) > limit:
+        text = text[: max(1, limit - 1)].rstrip() + "…"
+    return text
+
+
+def quoted(value: Any, limit: int = 0) -> str:
+    """User-written text (names, titles, descriptions) as a quoted value.
+
+    Quotes mark where untrusted text starts and ends, so "Kathmandu status:
+    archived" reads as a name, not as a field.
+    """
+    return '"' + safe_value(value, limit).replace('"', "'") + '"'
+
+
+def safe_block(value: Any, limit: int = 0) -> str:
+    """Multi-line user-written text (project instructions, descriptions).
+
+    Keeps line breaks so lists stay lists, withholds injection phrasing,
+    neutralizes prompt-fence tags, and indents every line so the text cannot
+    start a line that looks like an evidence field.
+    """
+    text = neutralize_untrusted_block(str(value if value is not None else ""))
+    text = escape_fence(text)
+    if limit > 0 and len(text) > limit:
+        text = text[: max(1, limit - 1)].rstrip() + "…"
+    return "\n".join(f"    {line}" if line else "" for line in text.split("\n"))
+
+
+def as_of_now() -> str:
+    """The as-of stamp for evidence read live, minute precision, UTC."""
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
 
 
 def _cap_block(block: str) -> str:
+    """Cap a block on a line boundary and say that the rest was cut."""
     limit = _block_char_limit()
     if limit <= 0 or len(block) <= limit:
         return block
-    cut = block[: max(0, limit - len(_TRUNCATION))].rstrip()
-    return f"{cut}{_TRUNCATION}"
+    room = max(0, limit - len(_TRUNCATION))
+    cut = block[:room]
+    if "\n" in cut:
+        cut = cut[: cut.rindex("\n")]
+    return f"{cut.rstrip()}{_TRUNCATION}"
 
 
 # Short and marker-like on purpose: a sentence-shaped banner gets echoed into
@@ -50,6 +91,8 @@ class EvidenceBase:
     provenance: str
 
     _CONTEXT_FIELD: ClassVar[str] = "project_id"
+    # How the context value is labelled in the prompt ("project: #42").
+    _CONTEXT_LABEL: ClassVar[str] = "project"
     _CITATION_SCOPE: ClassVar[str] = "project"
     _CITATION_KIND: ClassVar[str] = ""
     _CITATION_TITLE: ClassVar[str] = ""
@@ -66,14 +109,44 @@ class EvidenceBase:
     def _body_lines(self) -> List[str]:
         return []
 
+    def project_ids(self) -> Tuple[int, ...]:
+        """Every project id this evidence renders, for the dispatch-level
+        visibility check.
+
+        The default covers the common shape, a ``projects`` tuple of entries
+        with a ``project_id``. Evidence that names projects any other way must
+        override this.
+        """
+        ids: List[int] = []
+        for entry in getattr(self, "projects", None) or ():
+            project_id = getattr(entry, "project_id", None)
+            if isinstance(project_id, int) and not isinstance(project_id, bool):
+                ids.append(project_id)
+        return tuple(ids)
+
+    def _as_of(self) -> str:
+        """When the data was read; cached evidence sets ``as_of`` itself."""
+        stamp = getattr(self, "as_of", None)
+        return str(stamp) if stamp else as_of_now()
+
+    def _context_line(self) -> Optional[str]:
+        if self._CONTEXT_FIELD == "user_id":
+            return None
+        value = getattr(self, self._CONTEXT_FIELD, None)
+        if value is None:
+            return None
+        if self._CONTEXT_FIELD in ("project_id", "team_id"):
+            return f"{self._CONTEXT_LABEL}: #{safe_value(value, 16)}"
+        return f"{self._CONTEXT_LABEL}: {quoted(value, 120)}"
+
     def to_prompt_block(self) -> str:
         """Small structured block for the LLM. Empty unless authorized."""
         if not self.authorized:
             return ""
-        lines = [_HEADER]
-        context_value = getattr(self, self._CONTEXT_FIELD, None)
-        if self._CONTEXT_FIELD != "user_id" and context_value is not None:
-            lines.append(f"project: {safe_value(context_value, 64)}")
+        lines = [_HEADER, f"as_of: {self._as_of()}"]
+        context = self._context_line()
+        if context:
+            lines.append(context)
         lines.extend(self._body_lines())
         return _cap_block("\n".join(lines))
 
