@@ -6,17 +6,32 @@ import json
 import sys
 from typing import List, Optional
 
-from chat.pipeline import Delta, Finished, Turn, run_turn, stream_turn
+from chat.pipeline import (
+    Delta,
+    Finished,
+    Prepared,
+    Turn,
+    answer_prepared,
+    prepare_turn,
+    stream_prepared,
+)
 
 
-async def _turn(question: str, user_id: Optional[int], db) -> Turn:
-    return await run_turn(question, user_id=user_id, db=db)
+def _print_evidence(prepared: Prepared) -> None:
+    """What the model is given: route, ops and the live-data block."""
+    print("=" * 60)
+    print(
+        f"route={prepared.route} ops={list(prepared.ops)} "
+        f"project={prepared.project_id} passages={len(prepared.chunks)}"
+    )
+    print(prepared.domain_block or "(no live data)")
+    print("=" * 60)
 
 
-async def _stream(question: str, user_id: Optional[int], db) -> Turn:
+async def _stream(prepared: Prepared) -> Turn:
     """Print deltas as they arrive; return the finished turn for the footer."""
     final: Optional[Turn] = None
-    async for event in stream_turn(question, user_id=user_id, db=db):
+    async for event in stream_prepared(prepared):
         if isinstance(event, Delta):
             sys.stdout.write(event.text)
             sys.stdout.flush()
@@ -54,6 +69,7 @@ async def _run(
     user_id: Optional[int],
     as_json: bool,
     stream: bool,
+    show_evidence: bool = False,
 ) -> int:
     db = None
     if user_id is not None:
@@ -64,11 +80,10 @@ async def _run(
         db = Database(settings.SQLALCHEMY_DATABASE_URI.unicode_string())
         await db.connect()
     try:
-        turn = (
-            await _stream(question, user_id, db)
-            if stream
-            else await _turn(question, user_id, db)
-        )
+        prepared = await prepare_turn(question, user_id=user_id, db=db)
+        if show_evidence:
+            _print_evidence(prepared)
+        turn = await _stream(prepared) if stream else await answer_prepared(prepared)
     finally:
         if db is not None:
             await db.disconnect()
@@ -95,8 +110,15 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument(
         "--stream", action="store_true", help="Print the answer as it is generated"
     )
+    parser.add_argument(
+        "--evidence",
+        action="store_true",
+        help="Also print the route and the live data the model was given",
+    )
     args = parser.parse_args(argv)
-    return asyncio.run(_run(args.question, args.user_id, args.json, args.stream))
+    return asyncio.run(
+        _run(args.question, args.user_id, args.json, args.stream, args.evidence)
+    )
 
 
 if __name__ == "__main__":

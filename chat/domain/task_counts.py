@@ -41,6 +41,10 @@ def status_label(value: Any) -> Optional[str]:
     return STATUS_LABELS.get(_int_or_none(value))
 
 
+def _tasks(n: int) -> str:
+    return f"{n} task" if n == 1 else f"{n} tasks"
+
+
 @dataclass(frozen=True)
 class TaskCounts:
     """Live task counts for one project, by current status."""
@@ -62,6 +66,14 @@ class TaskCounts:
     @property
     def total(self) -> int:
         return sum(self.by_status.values())
+
+    @property
+    def left_to_map(self) -> int:
+        """Not mapped yet: ready, sent back for more mapping, or being mapped now.
+
+        Bad imagery is not counted: those tasks cannot be mapped.
+        """
+        return self._n(READY, INVALIDATED, LOCKED_FOR_MAPPING)
 
     @property
     def awaiting_validation(self) -> int:
@@ -95,23 +107,57 @@ class TaskCounts:
     def percent_validated(self) -> int:
         return self._percent(self._n(VALIDATED))
 
+    def in_short(self) -> str:
+        """The whole breakdown as one sentence a small model can repeat as is.
+
+        The four groups add up to the total, so no answer needs arithmetic.
+        """
+        if self.total == 0:
+            return "this project has no tasks."
+        parts = [
+            f"{self.left_to_map} left to map",
+            f"{self.awaiting_validation} mapped and waiting for validation",
+            f"{self._n(VALIDATED)} validated",
+        ]
+        if self._n(BADIMAGERY):
+            parts.append(f"{self._n(BADIMAGERY)} marked as bad imagery")
+        return (
+            f"{_tasks(self.total)} in total: {', '.join(parts)}. "
+            f"Progress: {self.percent_mapped}% mapped, "
+            f"{self.percent_validated}% validated."
+        )
+
     def lines(self) -> List[str]:
-        """Evidence lines; every label states exactly what it counts."""
+        """Evidence lines; every label states exactly what it counts.
+
+        The answer-ready numbers come first, already added up: a small model
+        asked "how many tasks are left to map?" copies a line instead of
+        summing statuses (which it gets wrong).
+        """
         being_validated = self._n(LOCKED_FOR_VALIDATION)
-        awaiting = f"tasks_awaiting_validation: {self.awaiting_validation} (mapped, not yet validated"
+        awaiting = (
+            f"tasks_awaiting_validation: {self.awaiting_validation}"
+            " (= left to validate: mapped, not validated yet"
+        )
         awaiting += (
             f"; {being_validated} being validated right now)"
             if being_validated
             else ")"
         )
         return [
-            f"tasks_total: {self.total}",
-            f"tasks_ready_to_map: {self._n(READY)}",
-            f"tasks_being_mapped_now: {self._n(LOCKED_FOR_MAPPING)}",
+            f"in_short: {self.in_short()}",
+            f"tasks_left_to_map: {self.left_to_map}"
+            f" (= {self._n(READY)} ready to map"
+            f" + {self._n(INVALIDATED)} needing more mapping"
+            f" + {self._n(LOCKED_FOR_MAPPING)} being mapped right now;"
+            " bad imagery not counted)",
             awaiting,
             f"tasks_validated: {self._n(VALIDATED)}",
-            f"tasks_needing_more_mapping: {self._n(INVALIDATED)} (invalidated)",
             f"tasks_bad_imagery: {self._n(BADIMAGERY)}",
+            f"tasks_total: {self.total}",
+            f"tasks_ready_to_map: {self._n(READY)}",
+            f"tasks_needing_more_mapping: {self._n(INVALIDATED)} (invalidated)",
+            f"tasks_being_mapped_now: {self._n(LOCKED_FOR_MAPPING)}",
             f"tasks_mapped_or_validated: {self.mapped_or_validated}"
             " (everything mapped so far, validated or not)",
             f"percent_mapped: {self.percent_mapped}%"

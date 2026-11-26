@@ -11,6 +11,17 @@
     }
   },
   {
+    "question": "How many tasks are left to map in project 1234?",
+    "route": {
+      "route": "DOMAIN",
+      "ops": [
+        "stats"
+      ],
+      "project_id": 1234,
+      "filters": {}
+    }
+  },
+  {
     "question": "How do I validate a task?",
     "route": {
       "route": "KB",
@@ -241,6 +252,20 @@
       "project_id": null,
       "filters": {
         "project_name": "Kathmandu buildings"
+      }
+    }
+  },
+  {
+    "question": "Show me disaster response projects in Kenya.",
+    "route": {
+      "route": "DOMAIN",
+      "ops": [
+        "project_search"
+      ],
+      "project_id": null,
+      "filters": {
+        "interest": "disaster response",
+        "country": "Kenya"
       }
     }
   }

@@ -38,6 +38,11 @@ SYSTEM_PROMPT = textwrap.dedent(
       available" means that part is unavailable: say so. It never means zero.
     - If the evidence says which_project or project_lookup, ask the user which
       project they mean, offering the projects listed there.
+    - Numbers: copy each number from the evidence line that matches the
+      question; never add, subtract or calculate numbers yourself. "Left to
+      map" or "remaining" is tasks_left_to_map; "left to validate" is
+      tasks_awaiting_validation; "compared to last month" is
+      change_vs_last_month. The in_short line already sums everything.
     - Task words: in Tasking Manager progress "mapped" means mapped or validated;
       "awaiting validation" means mapped but not validated yet; "needs more
       mapping" means invalidated. Use the field that matches the user's words.

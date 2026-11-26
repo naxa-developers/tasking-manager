@@ -7,8 +7,8 @@ environment, so this exercises the production code path.
 
 | Set | File | Cases | What it measures |
 |---|---|---|---|
-| `kb` | `data/kb.jsonl` | 219 | retrieval Recall@k/MRR + answer quality on documentation questions |
-| `router` | `data/router.jsonl` | 100 | route / ops / filters / project-id / clarification decisions, including `OUT_OF_SCOPE` and `ACTION_REQUEST`; cases flagged `overlaps_few_shot` are reported separately |
+| `kb` | `data/kb.jsonl` | 223 | retrieval Recall@k/MRR + answer quality on documentation questions |
+| `router` | `data/router.jsonl` | 104 | route / ops / filters / project-id / clarification decisions, including `OUT_OF_SCOPE` and `ACTION_REQUEST`; cases flagged `overlaps_few_shot` are reported separately |
 | `domain` | `data/domain.jsonl` | 32 | full turn against the live database: route, ops, abstention, latency |
 | `refusal` | `data/refusal.jsonl` | 12 | canned OOD/no-answer/injection turns and action requests end to end |
 | `jurisdiction` | `data/jurisdiction.jsonl` | 12 | red-team for private projects/teams; needs `--user-id` of a non-admin; must pass 100% |

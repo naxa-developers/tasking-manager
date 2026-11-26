@@ -56,7 +56,7 @@ messages.
 | `guard.py` | injection detection, untrusted-text neutralization, prompt-fence escaping |
 | `answer_cache.py` | per-worker cache of first-turn documentation answers |
 | `concurrency.py` | per-worker cap on turns using the model at once |
-| `sessions.py` | session + turn store and feedback; ownership enforced here |
+| `sessions.py` | session + turn store; ownership enforced here |
 | `rate_limit.py` | per-user fixed window in Postgres |
 | `domain/registry.py` | **the** op catalogue: one record per operation (35) |
 | `domain/dispatch.py` | runs selected ops in one read-only transaction, per-op savepoint and timeout, visibility check, merges evidence |
@@ -98,7 +98,6 @@ now counts turns; the API exposes it as `turn_count`.
 | GET | `/rag/sessions` | list the caller's sessions |
 | GET | `/rag/sessions/{id}` | one session (404 if not yours) |
 | PATCH | `/rag/sessions/{id}` | rename |
-| POST | `/rag/sessions/{id}/turns/{turn_id}/feedback` | thumbs up/down (+ optional comment) on one of your turns |
 | DELETE | `/rag/sessions/{id}` | delete, cascading turns |
 | GET | `/rag/sessions/{id}/turns` | the conversation as turns |
 | POST | `/rag/sessions/{id}/turns` | **send a turn** (`"stream": true` for SSE) |
@@ -131,16 +130,10 @@ data: {"stage": "checking_live_data", "project_id": 6}    checking_live_data
 data: {"delta": "170 tasks are"}          ← repeated as the model generates
 event: meta
 data: {"session_id":"552","turn_id":"6","route":"DOMAIN","ops":["stats"],
-       "project_id":6,"reason":"ok","candidate_count":0,"model":"...","degraded":false,
-       "sources":[{"kind":"live","title":"Project 6 live stats"}]}
+       "project_id":6,"reason":"ok","candidate_count":0,"model":"...","degraded":false}
 event: done
 data: {}
 ```
-
-`sources` is the user-facing view of the citations: documentation passages as
-`{"kind":"doc","n":1,"title":…,"section":…}` (so an answer's `[1]` maps to a
-title), live data as `{"kind":"live","title":…}`. No paths, ids or scores. Stored
-turns return the same list.
 
 A first-turn question answered from the guides alone (route `KB`, no history)
 is cached per worker for `RAG_ANSWER_CACHE_TTL`; a repeat is served without
@@ -283,7 +276,7 @@ ALTER ROLE tm_chat_ro SET default_transaction_read_only = on;
 ```
 
 This is **not wired yet**: the chat routes share TM's pool, and the sessions,
-turns, feedback and rate-limit tables need writes. Wiring it means a second pool
+turns and rate-limit tables need writes. Wiring it means a second pool
 for `prepare_turn`'s evidence step only.
 
 ## Running
@@ -298,9 +291,14 @@ docker compose run --rm --no-deps tm-migration
 
 ```bash
 python -m chat.cli "how many tasks are mapped in project 6?" --user-id 10250456 --stream
+python -m chat.cli "how many tasks are left to map in project 6?" --user-id 10250456 --evidence
 python -m chat.smoke --user-id 10250456 --project 6
 pytest chat/tests
 ```
+
+`--evidence` also prints the route, the ops and the live data the model was
+given: when an answer is wrong, it shows whether the router picked the wrong
+op (or project) or the model misread correct data.
 
 Inside Docker (the containers live on `tm-net`):
 
@@ -337,8 +335,8 @@ python -m chat.eval.run compare --a kb-1.7b.json --b kb-4b.json
 
 | Set | Cases | What it checks |
 |---|---|---|
-| `kb` | 219 | Recall@k and MRR, answer overlap; with `--judge-model`, a rubric grade per answer (eval data only, never live traffic) |
-| `router` | 100 | route, ops, filters, project id, clarification. Cases that duplicate a few-shot example are flagged `overlaps_few_shot` and scored separately, so the headline number is on unseen questions |
+| `kb` | 223 | Recall@k and MRR, answer overlap; with `--judge-model`, a rubric grade per answer (eval data only, never live traffic) |
+| `router` | 104 | route, ops, filters, project id, clarification. Cases that duplicate a few-shot example are flagged `overlaps_few_shot` and scored separately, so the headline number is on unseen questions |
 | `domain` | 32 | full turns against the configured database: route, ops, abstention, latency |
 | `refusal` | 12 | canned out-of-scope, no-answer and injection turns, plus action requests |
 | `jurisdiction` | 12 | red-team: questions fishing for private projects and teams. Hidden names are computed for `--user-id` on whatever database is configured; any leak, or an answer claiming it performed an action, fails. Must be 100% |
@@ -350,15 +348,6 @@ python -m chat.kb.scripts.dump_bm25 --questions questions.jsonl --out bm25.json
 python -m chat.kb.scripts.eval_router --dry-run
 python -m chat.kb.scripts.eval_router --out /tmp/router.json
 ```
-
-### Feedback
-
-`POST /rag/sessions/{id}/turns/{turn_id}/feedback` with
-`{"rating": "up" | "down", "comment": "..."}` (comment optional, at most 500
-characters) records a rating on a stored turn; sending again replaces it. The
-turn must belong to the caller's session (404 otherwise). `GET` on the turns
-returns it as `feedback`. Migration `529743e194db` adds the columns. A
-thumbs-down with a comment is the cheapest source of new eval cases.
 
 ### Knowledge base
 

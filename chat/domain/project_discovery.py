@@ -148,8 +148,41 @@ def _expiring_days(filters: Dict[str, str]) -> int:
     return max(1, min(days, _MAX_EXPIRING_DAYS))
 
 
+_INTERESTS_LIKE_QUERY = """
+    SELECT id, name FROM interests WHERE name ILIKE :pattern ORDER BY name
+"""
+_INTEREST_NAMES_QUERY = "SELECT name FROM interests ORDER BY name LIMIT 40"
+
+
+async def _resolve_interests(text: str, db: Any) -> Tuple[List[int], List[str]]:
+    """(ids, names) of the project categories (TM "interests") a word names.
+
+    "health" or "health-oriented" finds the "Health" category; the search then
+    uses TM's own category filter instead of matching project descriptions.
+    """
+    word = re.sub(r"[-_ ]*(oriented|related|projects?)$", "", text.strip(), flags=re.I)
+    word = word.strip(" -_%")
+    if not word:
+        return [], []
+    rows = await db.fetch_all(
+        query=_INTERESTS_LIKE_QUERY,
+        values={"pattern": "%" + word.replace("%", "").replace("_", "") + "%"},
+    )
+    ids = [int(_attr(row, "id")) for row in rows or [] if _attr(row, "id") is not None]
+    names = [str(_attr(row, "name")) for row in rows or [] if _attr(row, "name")]
+    return ids, names
+
+
+async def _interest_names(db: Any) -> List[str]:
+    rows = await db.fetch_all(query=_INTEREST_NAMES_QUERY)
+    return [str(_attr(row, "name")) for row in rows or [] if _attr(row, "name")]
+
+
 def _build_search_dto(
-    filters: Dict[str, str], country: Optional[str], difficulty: Optional[str]
+    filters: Dict[str, str],
+    country: Optional[str],
+    difficulty: Optional[str],
+    interests: Optional[List[int]] = None,
 ):
     from backend.models.dtos.project_dto import ProjectSearchDTO
 
@@ -163,6 +196,7 @@ def _build_search_dto(
         difficulty=difficulty,
         text_search=filters.get("text_search") or None,
         action=filters.get("action") or None,
+        interests=interests or None,
     )
     if filters.get("expiring_days"):
         days = _expiring_days(filters)
@@ -243,8 +277,30 @@ async def get_project_search_evidence(
                     "could not match your mapping level to a difficulty; showing all difficulties"
                 )
 
+        interest_ids: List[int] = []
+        if filters.get("interest"):
+            asked = filters["interest"]
+            interest_ids, interest_names = await _resolve_interests(asked, db)
+            if interest_ids:
+                filters["interest"] = ", ".join(interest_names)
+            else:
+                # Not a category: search project names and descriptions for
+                # the word instead, and say which categories exist.
+                filters.pop("interest")
+                filters.setdefault("text_search", asked)
+                known = await _interest_names(db)
+                notes.append(
+                    f"no project category is called {quoted(asked, 60)}; showing "
+                    "projects whose name or description mention it"
+                    + (
+                        f". Categories: {', '.join(quoted(n, 40) for n in known)}"
+                        if known
+                        else ""
+                    )
+                )
+
         user = await UserModel.get_by_id(user_id, db)
-        search = _build_search_dto(filters, country, difficulty)
+        search = _build_search_dto(filters, country, difficulty, interest_ids)
         results = await _run_search(search, user, db)
 
         # Exact org/campaign names may miss; fall back to a text search once.
@@ -258,7 +314,9 @@ async def get_project_search_evidence(
                 fallback_filters.pop("organisation", None)
                 fallback_filters.pop("campaign", None)
                 fallback_filters["text_search"] = fallback_text
-                search = _build_search_dto(fallback_filters, country, difficulty)
+                search = _build_search_dto(
+                    fallback_filters, country, difficulty, interest_ids
+                )
                 results = await _run_search(search, user, db)
                 notes.append(
                     f"no {fallback_key} is named exactly {quoted(fallback_text, 80)}; "

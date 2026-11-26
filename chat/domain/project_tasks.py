@@ -8,11 +8,13 @@ from loguru import logger
 from chat.domain._rows import _attr, _int_or_none, _int_or_zero
 from chat.domain.auth import authorize_project
 from chat.domain.evidence import DomainStatus, EvidenceBase, quoted
+from chat.domain.stats import cached_task_counts
 from chat.domain.task_counts import (
     INVALIDATED,
     LOCKED_FOR_VALIDATION,
     MAPPED,
     VALIDATED,
+    TaskCounts,
 )
 
 TASKS_OPERATION = "get_project_tasks"
@@ -106,6 +108,9 @@ class ProjectTasksEvidence(EvidenceBase):
     needs_more_mapping_total: Optional[int] = None
     needs_more_mapping: Tuple[TaskRef, ...] = ()
     ever_invalidated_total: Optional[int] = None
+    # Whole-project counts, so "how many are left to map?" routed here still
+    # gets the exact numbers, not just the lists below.
+    counts: Optional[TaskCounts] = None
     provenance: str = TASKS_PROVENANCE
 
     _CITATION_KIND = "tasks"
@@ -143,6 +148,8 @@ class ProjectTasksEvidence(EvidenceBase):
 
     def _body_lines(self) -> List[str]:
         lines: List[str] = []
+        if self.counts is not None:
+            lines.append(f"tasks_in_short: {self.counts.in_short()}")
         if self.mappers:
             label = "mappers (most tasks submitted first"
             if self.mappers_total is not None and self.mappers_total > len(
@@ -235,6 +242,7 @@ async def get_project_tasks_evidence(
         ever = await db.fetch_one(
             query=_EVER_INVALIDATED_QUERY, values={"project_id": project_id}
         )
+        counts, _as_of = await cached_task_counts(project_id, db)
     except Exception:
         logger.exception(f"project {project_id} task summary fetch failed")
         return ProjectTasksEvidence(status="UNAVAILABLE", project_id=project_id)
@@ -268,4 +276,5 @@ async def get_project_tasks_evidence(
         needs_more_mapping_total=needs_total,
         needs_more_mapping=needs,
         ever_invalidated_total=_int_or_zero(_attr(ever, "n")),
+        counts=counts,
     )

@@ -67,6 +67,17 @@ def _month_key(day: Any) -> Optional[str]:
     return None
 
 
+def _month_change(this_month: int, last_month: int, day: Optional[int]) -> str:
+    """This month against last month, already worked out (small models get
+    the subtraction and the percentage wrong)."""
+    change = this_month - last_month
+    line = f"change_vs_last_month: {change:+d}"
+    if last_month > 0:
+        line += f" ({round(change * 100 / last_month):+d}%)"
+    so_far = f"day {day} of the month" if day else "the month is not over"
+    return line + f" (this month so far, {so_far}, against the whole of last month)"
+
+
 def _monthly_totals(rows: Any) -> Tuple[Tuple[str, int], ...]:
     """Group per-day contribution rows into recent months, newest first."""
     totals: Dict[str, int] = {}
@@ -113,6 +124,8 @@ class UserContributionEvidence(EvidenceBase):
     months: Tuple[Tuple[str, int], ...] = ()
     this_month: Optional[Tuple[str, int]] = None
     last_month: Optional[Tuple[str, int]] = None
+    # Day of the month the counts were read, so "this month" is clearly partial.
+    day_of_month: Optional[int] = None
     projects: Tuple[ContributionProject, ...] = ()
     provenance: str = CONTRIBUTION_PROVENANCE
 
@@ -218,6 +231,10 @@ class UserContributionEvidence(EvidenceBase):
         if self.last_month is not None:
             month, count = self.last_month
             lines.append(f"contributions_last_month ({month}): {count}")
+        if self.this_month is not None and self.last_month is not None:
+            lines.append(
+                _month_change(self.this_month[1], self.last_month[1], self.day_of_month)
+            )
         if self.projects:
             cap = _max_projects()
             shown = self.projects if cap is None else self.projects[:cap]
@@ -264,6 +281,7 @@ async def get_user_contribution_evidence(
         months: Tuple[Tuple[str, int], ...] = ()
         this_month: Optional[Tuple[str, int]] = None
         last_month: Optional[Tuple[str, int]] = None
+        day_of_month: Optional[int] = None
         if by_day is not None:
             months = _monthly_totals(by_day)
             totals = dict(months)
@@ -274,6 +292,7 @@ async def get_user_contribution_evidence(
             )
             this_month = (current_key, totals.get(current_key, 0))
             last_month = (previous_key, totals.get(previous_key, 0))
+            day_of_month = today.day
 
         # Canonical contributed projects: the append-only array the backend
         # maintains (UserService.get_projects_mapped == users.projects_mapped).
@@ -384,6 +403,7 @@ async def get_user_contribution_evidence(
             months=months,
             this_month=this_month,
             last_month=last_month,
+            day_of_month=day_of_month,
             projects=tuple(projects),
         )
     except Exception:

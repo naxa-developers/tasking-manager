@@ -53,6 +53,52 @@ async def _cached_global_stats(db: Any) -> Any:
         return stats
 
 
+# "Most active projects" rankings: published, public projects only, so a
+# private project is never counted (TM's homepage ranking counts every project
+# an organisation ever created, drafts and archived included).
+_PUBLISHED = 1  # ProjectStatus.PUBLISHED
+_RANKINGS_KEY = "published_rankings"
+_BY_COUNTRY_QUERY = """
+    SELECT c AS name, COUNT(*) AS n
+    FROM projects p CROSS JOIN LATERAL unnest(p.country) AS c
+    WHERE p.status = :published AND p.private = false AND c <> ''
+    GROUP BY c
+    ORDER BY n DESC, c
+    LIMIT :limit
+"""
+_BY_ORGANISATION_QUERY = """
+    SELECT o.name AS name, COUNT(*) AS n
+    FROM projects p JOIN organisations o ON o.id = p.organisation_id
+    WHERE p.status = :published AND p.private = false
+    GROUP BY o.name
+    ORDER BY n DESC, o.name
+    LIMIT :limit
+"""
+
+
+async def _cached_published_rankings(db: Any) -> Tuple[Any, Any]:
+    """(by country, by organisation) counts of published public projects."""
+    ttl = _global_stats_cache_ttl()
+    if ttl > 0:
+        cached = await _GLOBAL_STATS_CACHE.get(_RANKINGS_KEY)
+        if cached is not None:
+            return cached
+    values = {"published": _PUBLISHED, "limit": _MAX_ORGS}
+    rankings = (
+        _name_counts(
+            await db.fetch_all(query=_BY_COUNTRY_QUERY, values=values), "name", "n"
+        ),
+        _name_counts(
+            await db.fetch_all(query=_BY_ORGANISATION_QUERY, values=values),
+            "name",
+            "n",
+        ),
+    )
+    if ttl > 0:
+        await _GLOBAL_STATS_CACHE.set(_RANKINGS_KEY, rankings, ttl=ttl)
+    return rankings
+
+
 async def reset_global_stats_cache() -> None:
     """Test hook: drop the cached site-wide counts."""
     await _GLOBAL_STATS_CACHE.clear()
@@ -75,6 +121,9 @@ class GlobalStatsEvidence(EvidenceBase):
     total_campaigns: Optional[int] = None
     top_organisations: Tuple[Tuple[str, int], ...] = ()
     top_campaigns: Tuple[Tuple[str, int], ...] = ()
+    # None = could not be loaded; () = nothing published.
+    published_by_country: Optional[Tuple[Tuple[str, int], ...]] = None
+    published_by_organisation: Optional[Tuple[Tuple[str, int], ...]] = None
     as_of: Optional[str] = None
     provenance: str = GLOBAL_STATS_PROVENANCE
 
@@ -117,14 +166,32 @@ class GlobalStatsEvidence(EvidenceBase):
                 f"{safe_value(name, 60)}: {count}"
                 for name, count in self.top_organisations[:_MAX_ORGS]
             )
-            lines.append(f"organisations_by_project_count (highest first): {orgs}")
+            lines.append(
+                "organisations_by_projects_created (all time, any status,"
+                f" highest first): {orgs}"
+            )
         if self.top_campaigns:
             campaigns = "; ".join(
                 f"{safe_value(name, 60)}: {count}"
                 for name, count in self.top_campaigns[:_MAX_CAMPAIGNS]
             )
             lines.append(f"campaigns_by_project_count (highest first): {campaigns}")
-        lines.append("countries: not tracked in this aggregate")
+        for label, ranking in (
+            ("countries", self.published_by_country),
+            ("organisations", self.published_by_organisation),
+        ):
+            field = (
+                f"{label}_with_most_published_projects (public projects, highest first)"
+            )
+            if ranking is None:
+                lines.append(f"{field}: could not be loaded right now")
+            elif not ranking:
+                lines.append(f"{field}: none")
+            else:
+                ranked = "; ".join(
+                    f"{safe_value(name, 60)}: {count}" for name, count in ranking
+                )
+                lines.append(f"{field}: {ranked}")
         return lines
 
 
@@ -155,6 +222,11 @@ async def get_global_stats_evidence(user_id: int, db: Any) -> GlobalStatsEvidenc
         top_campaigns = _name_counts(
             _attr(stats, "campaigns"), "campaign", "projects_created"
         )
+        try:
+            by_country, by_organisation = await _cached_published_rankings(db)
+        except Exception:
+            logger.exception("published project rankings failed")
+            by_country = by_organisation = None
 
         return GlobalStatsEvidence(
             status="OK",
@@ -169,6 +241,8 @@ async def get_global_stats_evidence(user_id: int, db: Any) -> GlobalStatsEvidenc
             total_campaigns=_int_or_none(_attr(stats, "total_campaigns")),
             top_organisations=top_orgs,
             top_campaigns=top_campaigns,
+            published_by_country=by_country,
+            published_by_organisation=by_organisation,
             as_of=as_of,
         )
     except Exception:

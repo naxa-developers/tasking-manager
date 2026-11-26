@@ -218,6 +218,15 @@ def _validate_filters(raw_filters: Any, ops: Sequence[str]) -> Dict[str, str]:
             canonical = find_country(f"in {value}")
             if canonical is not None:
                 filters[key] = canonical
+        elif key == "interest":
+            # "Health-oriented projects" names the category "health".
+            value = re.sub(
+                r"[-_ ]*(oriented|related|projects?)$",
+                "",
+                str(raw_value).strip().lower(),
+            ).strip(" -_")
+            if value and len(value) <= 80:
+                filters[key] = value
         elif key in ("team_id", "task_id"):
             try:
                 number = int(str(raw_value).strip().lstrip("#"))

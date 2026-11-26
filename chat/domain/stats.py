@@ -16,6 +16,7 @@ from chat.domain.evidence import (
     quoted,
     safe_value,
 )
+from chat.domain.links import project_chat_url
 from chat.domain.task_counts import TaskCounts, fetch_task_counts
 
 OPERATION = "get_project_stats"
@@ -40,7 +41,7 @@ def _stats_cache_ttl() -> float:
     return value if value >= 0 else _STATS_CACHE_TTL_DEFAULT
 
 
-async def _cached_task_counts(project_id: int, db: Any) -> Tuple[TaskCounts, str]:
+async def cached_task_counts(project_id: int, db: Any) -> Tuple[TaskCounts, str]:
     """Live status breakdown with a short per-project TTL, and when it was read.
 
     Counted from ``tasks`` directly: the counters stored on ``projects`` count
@@ -106,8 +107,13 @@ class ProjectSummaryEvidence(EvidenceBase):
     priority: Optional[str] = None
     difficulty: Optional[str] = None
     organisation_name: Optional[str] = None
+    # Username of the project's creator, as the project page shows it.
+    author: Optional[str] = None
     percent_mapped: Optional[int] = None
     percent_validated: Optional[int] = None
+    # Live counts, so a "how many are left?" question routed here still gets
+    # the exact numbers (the stored percentages above can drift).
+    counts: Optional[TaskCounts] = None
     short_description: Optional[str] = None
     due_date: Optional[str] = None
     created: Optional[str] = None
@@ -144,12 +150,26 @@ class ProjectSummaryEvidence(EvidenceBase):
             lines.append(f"difficulty: {safe_value(self.difficulty, 64)}")
         if self.organisation_name:
             lines.append(f"organisation: {quoted(self.organisation_name, 120)}")
-        if self.percent_mapped is not None:
-            lines.append(
-                f"percent_mapped: {self.percent_mapped}% (mapped + validated, bad imagery excluded)"
-            )
-        if self.percent_validated is not None:
-            lines.append(f"percent_validated: {self.percent_validated}%")
+        if self.author:
+            lines.append(f"created_by: {quoted(self.author, 64)}")
+        # TM notifies @mentioned users, contributors and followers of a project
+        # chat post (MessageService.send_message_after_chat), not the creator
+        # by default: hence the @mention advice.
+        lines.append(
+            "contact: post in the project's Questions and Comments section"
+            + (f" and @mention {safe_value(self.author, 64)}" if self.author else "")
+            + f" — {project_chat_url(self.project_id)}"
+        )
+        if self.counts is not None:
+            lines.append(f"tasks_in_short: {self.counts.in_short()}")
+        else:
+            if self.percent_mapped is not None:
+                lines.append(
+                    f"percent_mapped: {self.percent_mapped}%"
+                    " (mapped + validated, bad imagery excluded)"
+                )
+            if self.percent_validated is not None:
+                lines.append(f"percent_validated: {self.percent_validated}%")
         if self.mapping_types:
             types = ", ".join(safe_value(t, 32).lower() for t in self.mapping_types[:8])
             lines.append(f"what_to_map: {types}")
@@ -187,7 +207,7 @@ async def get_project_stats_evidence(
         return DomainEvidence(status=status, project_id=project_id)
 
     try:
-        counts, as_of = await _cached_task_counts(project_id, db)
+        counts, as_of = await cached_task_counts(project_id, db)
     except NotFound:
         return DomainEvidence(status="NOT_FOUND", project_id=project_id)
     except Exception:
@@ -236,6 +256,11 @@ async def get_project_summary_evidence(
 
     private = _attr(summary, "private")
     due_date = _attr(summary, "due_date")
+    try:
+        counts: Optional[TaskCounts] = (await cached_task_counts(project_id, db))[0]
+    except Exception:
+        logger.exception(f"project {project_id} task counts fetch failed")
+        counts = None
 
     def _day(value: Any) -> Optional[str]:
         return value.strftime("%Y-%m-%d") if hasattr(value, "strftime") else None
@@ -249,8 +274,10 @@ async def get_project_summary_evidence(
         priority=_attr(summary, "priority"),
         difficulty=_attr(summary, "difficulty"),
         organisation_name=_attr(summary, "organisation_name"),
+        author=_attr(summary, "author"),
         percent_mapped=_int_field(summary, "percent_mapped"),
         percent_validated=_int_field(summary, "percent_validated"),
+        counts=counts,
         short_description=(str(short_description) if short_description else None),
         due_date=_day(due_date),
         created=_day(_attr(summary, "created")),

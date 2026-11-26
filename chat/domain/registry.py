@@ -67,8 +67,9 @@ OPS: Tuple[Op, ...] = (
     ),
     _project_op(
         "summary",
-        "One project's overview: name, status, organisation, difficulty, "
-        "priority, progress, dates, countries, campaigns, editors.",
+        "One project's overview: name, status, organisation, who created it and "
+        "how to contact them, difficulty, priority, progress, dates, countries, "
+        "campaigns, editors.",
         "stats",
         "get_project_summary_evidence",
     ),
@@ -197,7 +198,8 @@ OPS: Tuple[Op, ...] = (
     ),
     Op(
         "user_org_projects",
-        "Published projects of the organisations the asker manages.",
+        "Published projects of the asker's organisations: the ones they manage, "
+        "else the organisations of their teams.",
         "personal",
         _loader("user_orgs", "get_user_org_projects_evidence"),
     ),
@@ -235,7 +237,8 @@ OPS: Tuple[Op, ...] = (
     Op(
         "global_stats",
         "Site-wide totals: users, projects, tasks mapped or validated, "
-        "organisations, campaigns.",
+        "organisations, campaigns; which countries and organisations have the "
+        "most published projects.",
         "personal",
         _loader("global_stats", "get_global_stats_evidence"),
         timeout=15.0,
@@ -267,8 +270,8 @@ OPS: Tuple[Op, ...] = (
     ),
     Op(
         "project_search",
-        "Find projects by country, difficulty, organisation, campaign, "
-        "expiry, mappers, or needing validation.",
+        "Find or count projects by country, difficulty, organisation, campaign, "
+        "category (interest, e.g. health), expiry, mappers, or needing validation.",
         "filter",
         _loader("project_discovery", "get_project_search_evidence"),
         allowlisted_filters=(
@@ -277,6 +280,7 @@ OPS: Tuple[Op, ...] = (
             "expiring_days",
             "short_on_mappers",
             "text_search",
+            "interest",
             "action",
             "country",
             "organisation",
