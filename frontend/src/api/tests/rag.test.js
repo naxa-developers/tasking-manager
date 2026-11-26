@@ -1,4 +1,4 @@
-import { streamRagSessionChat } from '../rag';
+import { apiErrorMessage, streamRagSessionChat } from '../rag';
 
 describe('streamRagSessionChat error rendering', () => {
   const noop = () => {};
@@ -35,6 +35,7 @@ describe('streamRagSessionChat error rendering', () => {
 
     expect(onError).toHaveBeenCalledWith(
       'This message is too long for search — please shorten it.',
+      { status: 422 },
     );
   });
 
@@ -54,6 +55,7 @@ describe('streamRagSessionChat error rendering', () => {
 
     expect(onError).toHaveBeenCalledWith(
       'Knowledge base search is temporarily unavailable. Please try again.',
+      { status: 503 },
     );
   });
 
@@ -63,7 +65,34 @@ describe('streamRagSessionChat error rendering', () => {
 
     await streamRagSessionChat('token', 'en', 1, { question: 'q' }, noop, noop, onError);
 
-    expect(onError).toHaveBeenCalledWith('gateway blew up');
+    expect(onError).toHaveBeenCalledWith('gateway blew up', { status: 500 });
+  });
+
+  it("reads TM's wrapped error and passes the status (404 = conversation gone)", async () => {
+    global.fetch = jest.fn(() =>
+      respond(
+        404,
+        JSON.stringify({
+          error: { code: 404, sub_code: 'UNKNOWN_ERROR', message: 'Session not found' },
+        }),
+      ),
+    );
+    const onError = jest.fn();
+
+    await streamRagSessionChat('token', 'en', 1, { question: 'q' }, noop, noop, onError);
+
+    expect(onError).toHaveBeenCalledWith('Session not found', { status: 404 });
+  });
+});
+
+describe('apiErrorMessage', () => {
+  it('never shows raw JSON or an HTML error page', () => {
+    expect(apiErrorMessage('{"unexpected": true}', 500)).toBe('Request failed (500)');
+    expect(apiErrorMessage('<html><body>502 Bad Gateway</body></html>', 502)).toBe(
+      'Request failed (502)',
+    );
+    expect(apiErrorMessage({ detail: 'Not Found' }, 404)).toBe('Not Found');
+    expect(apiErrorMessage('', 504)).toBe('Request failed (504)');
   });
 });
 

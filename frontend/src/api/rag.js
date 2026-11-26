@@ -34,14 +34,35 @@ export const updateRagSession = (token, locale, sessionId, payload) => {
     .then((res) => res.data);
 };
 
-export const rateRagTurn = (token, locale, sessionId, turnId, rating, comment) => {
-  return api(token, locale)
-    .post(`rag/sessions/${sessionId}/turns/${turnId}/feedback`, {
-      rating,
-      ...(comment ? { comment } : {}),
-    })
-    .then((res) => res.data);
+// A readable message from an error response body. Chat's own errors are
+// {Error, SubCode}, TM's error handler wraps others as {error: {message}},
+// and FastAPI validation uses {detail}. Never show raw JSON or HTML.
+export const apiErrorMessage = (body, status) => {
+  let parsed = body;
+  if (typeof body === 'string') {
+    try {
+      parsed = JSON.parse(body);
+    } catch (e) {
+      parsed = null;
+    }
+  }
+  if (parsed && typeof parsed === 'object') {
+    const message =
+      parsed.Error ||
+      parsed.error?.message ||
+      (typeof parsed.detail === 'string' ? parsed.detail : null);
+    if (message) return message;
+  } else if (typeof body === 'string' && body.trim() && !/^\s*</.test(body)) {
+    return body.trim();
+  }
+  return `Request failed (${status})`;
 };
+
+// The same, for a failed axios call (session create/load/list/delete).
+export const requestErrorMessage = (err, fallback) =>
+  err?.response
+    ? apiErrorMessage(err.response.data, err.response.status)
+    : err?.message || fallback;
 
 // Parse a Server-Sent Events byte stream. An event's name ("event:") applies
 // to the data lines after it until the blank line that ends the event, even
@@ -101,17 +122,11 @@ export const streamRagSessionChat = (
     .then(async (res) => {
       if (!res.ok || !res.body) {
         const errText = await res.text().catch(() => '');
-        let message = errText || `Request failed (${res.status})`;
-        try {
-          // API errors carry a human-readable "Error" field (e.g. 422
-          // RAGQuestionTooLong / 503 RAGBusy); surface it instead of the raw
-          // JSON body.
-          const parsed = JSON.parse(errText);
-          message = parsed.Error || parsed.detail || message;
-        } catch (e) {
-          // Non-JSON body: fall back to the raw text.
-        }
-        throw new Error(message);
+        const error = new Error(apiErrorMessage(errText, res.status));
+        // The caller needs the status: 404 means this conversation no longer
+        // exists for this account, which it can recover from.
+        error.status = res.status;
+        throw error;
       }
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
@@ -135,6 +150,6 @@ export const streamRagSessionChat = (
       }
     })
     .catch((err) => {
-      onError && onError(err.message || 'Stream failed');
+      onError && onError(err.message || 'Stream failed', { status: err.status });
     });
 };

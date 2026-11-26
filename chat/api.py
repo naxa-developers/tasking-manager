@@ -85,16 +85,6 @@ class TurnDTO(BaseModel):
     model: Optional[str] = None
     candidate_count: int = 0
     created_at: Optional[str] = None
-    # "up" / "down" when the owner rated this answer.
-    feedback: Optional[str] = None
-    # What the answer was based on, safe to show: documentation titles
-    # (numbered like the [n] markers in the answer) and live-data labels.
-    sources: List[Dict[str, Any]] = Field(default_factory=list)
-
-
-class FeedbackDTO(BaseModel):
-    rating: Literal["up", "down"]
-    comment: Optional[str] = Field(default=None, max_length=500)
 
 
 class SessionTurnsDTO(BaseModel):
@@ -125,36 +115,6 @@ class AskRequest(BaseModel):
         return [message.model_dump() for message in self.history]
 
 
-def public_sources(citations: Any) -> List[Dict[str, Any]]:
-    """The user-facing view of a turn's citations: no paths, ids or scores.
-
-    Documentation passages keep their position (n) so an answer's [n] marker
-    maps to the right document; live data is labelled once per kind.
-    """
-    sources: List[Dict[str, Any]] = []
-    seen_live = set()
-    n = 0
-    for citation in citations or []:
-        if not isinstance(citation, dict):
-            continue
-        title = str(citation.get("title") or "").strip()
-        if citation.get("scope") == "kb":
-            n += 1
-            if title:
-                sources.append(
-                    {
-                        "kind": "doc",
-                        "n": n,
-                        "title": title[:160],
-                        "section": str(citation.get("heading") or "")[:160],
-                    }
-                )
-        elif title and title not in seen_live:
-            seen_live.add(title)
-            sources.append({"kind": "live", "title": title[:160]})
-    return sources
-
-
 def _session_dto(row: Dict[str, Any]) -> SessionDTO:
     return SessionDTO(
         id=str(row.get("id")),
@@ -183,8 +143,6 @@ def _turn_dto(row: Dict[str, Any]) -> TurnDTO:
         model=row.get("model"),
         candidate_count=int(row.get("candidate_count") or 0),
         created_at=str(row["created_at"]) if row.get("created_at") else None,
-        feedback={1: "up", -1: "down"}.get(row.get("feedback")),
-        sources=public_sources(row.get("citations")),
     )
 
 
@@ -200,7 +158,6 @@ def _from_result(
         project_id=result.project_id,
         reason=result.reason,
         citations=result.citations,
-        sources=public_sources(result.citations),
         model=result.model,
         candidate_count=result.candidate_count,
     )
@@ -404,25 +361,6 @@ async def list_turns(
     )
 
 
-@router.post("/sessions/{session_id}/turns/{turn_id}/feedback")
-async def turn_feedback(
-    session_id: int,
-    turn_id: int,
-    body: FeedbackDTO,
-    user: AuthUserDTO = Depends(login_required),
-    db: Database = Depends(get_db),
-):
-    """Rate one answer (thumbs up/down, optional note); 404 unless it is yours."""
-    _require_chat_enabled()
-    try:
-        await sessions.set_turn_feedback(
-            session_id, turn_id, user.id, body.rating, body.comment, db
-        )
-    except sessions.SessionNotFound:
-        raise HTTPException(status_code=404, detail="Turn not found") from None
-    return {"saved": True}
-
-
 async def _append(
     conn: Any,
     session_id: int,
@@ -503,7 +441,6 @@ def _meta_payload(
         "candidate_count": turn.candidate_count,
         "model": turn.model,
         "degraded": turn.degraded,
-        "sources": public_sources(turn.citations),
     }
 
 

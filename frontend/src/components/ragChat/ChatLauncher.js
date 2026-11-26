@@ -3,34 +3,46 @@ import { useSelector } from 'react-redux';
 import {
   createRagSession,
   getRagSession,
-  rateRagTurn,
-  streamRagSessionChat,
+  requestErrorMessage,
   RAG_MAX_QUESTION_CHARS,
 } from '../../api/rag';
 import { ChatMessageList } from './ChatMessage';
-import { turnsToMessages, withMeta } from './chatState';
+import { streamAnswer, turnsToMessages } from './chatState';
 import { ChatInput } from './ChatInput';
 import './chatLauncher.scss';
 
-const STORAGE_SESSION_KEY = 'tm_rag_floating_session_id';
+// The floating chat remembers its conversation per account: a shared key let
+// a second account in the same browser reuse the first one's conversation,
+// which the API rejects with 404.
+const STORAGE_PREFIX = 'tm_rag_floating_session_id';
 
-function getStoredSessionId() {
+function storageKey(userId) {
+  return userId ? `${STORAGE_PREFIX}:${userId}` : null;
+}
+
+function getStoredSessionId(userId) {
+  const key = storageKey(userId);
+  if (!key) return null;
   try {
-    return localStorage.getItem(STORAGE_SESSION_KEY);
+    localStorage.removeItem(STORAGE_PREFIX); // the old shared key
+    return localStorage.getItem(key);
   } catch (e) {
     return null;
   }
 }
 
-function setStoredSessionId(id) {
+function setStoredSessionId(userId, id) {
+  const key = storageKey(userId);
+  if (!key) return;
   try {
-    if (id) localStorage.setItem(STORAGE_SESSION_KEY, id);
-    else localStorage.removeItem(STORAGE_SESSION_KEY);
+    if (id) localStorage.setItem(key, id);
+    else localStorage.removeItem(key);
   } catch (e) {}
 }
 
 export const ChatLauncher = () => {
   const token = useSelector((state) => state.auth.token);
+  const userId = useSelector((state) => state.auth.userDetails?.id);
   const locale = useSelector((state) => state.preferences.locale);
 
   const [isOpen, setIsOpen] = useState(false);
@@ -52,88 +64,61 @@ export const ChatLauncher = () => {
     scrollToBottom();
   }, [messages, loading, scrollToBottom]);
 
-  const loadSession = useCallback(
-    async (id) => {
-      try {
-        const data = await getRagSession(token, locale, id);
-        // The API returns turns (question + answer), not role-tagged messages.
-        setMessages(turnsToMessages(data.turns, id));
-        setActiveId(id);
-        setStoredSessionId(id);
-        setError(null);
-      } catch (err) {
-        // Session may have been deleted or not found; clear storage
-        setStoredSessionId(null);
-        setActiveId(null);
-        setMessages([]);
-        // Don't show error for missing session on boot; will create new on send
-        if (err?.response?.status !== 404) {
-          setError(err?.response?.data?.Error || err?.message || 'Failed to load session');
-        }
-      }
-    },
-    [token, locale],
-  );
+  // A different account (or a logout) must not keep the previous one's chat.
+  useEffect(() => {
+    setActiveId(null);
+    setMessages([]);
+    setError(null);
+  }, [userId]);
 
-  const ensureSession = useCallback(async () => {
-    if (activeId) return activeId;
-    // Try stored id first — validate it exists
-    const stored = getStoredSessionId();
+  const startSession = useCallback(async () => {
+    try {
+      const session = await createRagSession(token, locale, {});
+      setActiveId(session.id);
+      setStoredSessionId(userId, session.id);
+      setMessages([]);
+      return session.id;
+    } catch (err) {
+      setError(requestErrorMessage(err, 'Could not start a chat'));
+      return null;
+    }
+  }, [token, locale, userId]);
+
+  // Resume the stored conversation; start a new one when there is none or it
+  // no longer exists.
+  const resume = useCallback(async () => {
+    const stored = getStoredSessionId(userId);
     if (stored) {
       try {
         const data = await getRagSession(token, locale, stored);
-        if (data?.session?.id) {
-          // Ensure local state is synced
-          await loadSession(stored);
-          return stored;
+        setMessages(turnsToMessages(data.turns));
+        setActiveId(stored);
+        return;
+      } catch (err) {
+        setStoredSessionId(userId, null);
+        if (err?.response?.status !== 404) {
+          setError(requestErrorMessage(err, 'Could not load the chat'));
+          return;
         }
-      } catch (e) {
-        // stored session invalid; clear and fall through to create
-        setStoredSessionId(null);
       }
     }
-    // Create fresh session (floating widget keeps its own current conversation)
-    try {
-      const session = await createRagSession(token, locale, {});
-      setActiveId(session.id);
-      setStoredSessionId(session.id);
-      setMessages([]);
-      setError(null);
-      return session.id;
-    } catch (err) {
-      setError(err?.response?.data?.Error || err?.message || 'Failed to create session');
-      return null;
-    }
-  }, [activeId, loadSession, token, locale]);
+    await startSession();
+  }, [token, locale, userId, startSession]);
 
-  // Eagerly bootstrap when panel opens first time
+  // One automatic attempt per account: a failure (chat disabled, server busy)
+  // must not retry in a loop. Sending or "New chat" tries again.
+  const resumedFor = useRef(null);
   useEffect(() => {
-    if (!isOpen) return;
-    if (activeId || booting) return;
-    const stored = getStoredSessionId();
-    if (stored) {
-      setBooting(true);
-      loadSession(stored).finally(() => setBooting(false));
-    } else {
-      // No stored session yet; don't auto-create until first message to avoid empty sessions.
-      // But we could also auto-create so input is enabled immediately.
-      // Spec says widget should be able to start/use a conversation — create on open for better UX.
-      setBooting(true);
-      ensureSession().finally(() => setBooting(false));
-    }
-  }, [isOpen, activeId, booting, loadSession, ensureSession]);
+    if (!isOpen || !userId || activeId || booting || resumedFor.current === userId) return;
+    resumedFor.current = userId;
+    setBooting(true);
+    resume().finally(() => setBooting(false));
+  }, [isOpen, userId, activeId, booting, resume]);
 
   const newChat = async () => {
     setError(null);
-    try {
-      const session = await createRagSession(token, locale, {});
-      setActiveId(session.id);
-      setStoredSessionId(session.id);
-      setMessages([]);
-      setQuestion('');
-    } catch (err) {
-      setError(err?.response?.data?.Error || err?.message || 'Failed to create session');
-    }
+    setQuestion('');
+    await startSession();
   };
 
   const send = async (e) => {
@@ -146,60 +131,29 @@ export const ChatLauncher = () => {
     }
     setError(null);
     setQuestion('');
-    // Ensure we have a session id
-    let sessionId = activeId;
-    if (!sessionId) {
-      setLoading(true);
-      sessionId = await ensureSession();
-      setLoading(false);
-      if (!sessionId) return;
-    }
-    setMessages((m) => [...m, { role: 'user', content: q }]);
     setLoading(true);
     setStatus(null);
-    let acc = '';
-    streamRagSessionChat(
-      token,
-      locale,
-      sessionId,
-      { question: q },
-      (delta) => {
-        acc += delta;
-        setMessages((m) => {
-          const copy = [...m];
-          const last = copy[copy.length - 1];
-          if (last && last.role === 'assistant' && last.streaming) {
-            copy[copy.length - 1] = { ...last, content: acc };
-          } else {
-            copy.push({ role: 'assistant', content: acc, streaming: true });
-          }
-          return copy;
-        });
-      },
-      (meta) => {
-        setMessages((m) => withMeta(m, meta, sessionId));
-      },
-      (err) => {
-        setError(err);
-        setMessages((m) => {
-          const copy = [...m];
-          const last = copy[copy.length - 1];
-          if (last && last.role === 'assistant' && last.streaming) {
-            copy[copy.length - 1] = { ...last, streaming: false, isError: true };
-          }
-          return copy;
-        });
-      },
-      (next) => setStatus(next),
-    ).finally(() => {
-      setLoading(false);
-      setStatus(null);
-    });
-  };
+    const ask = (sessionId) =>
+      streamAnswer({ token, locale, sessionId, question: q, setMessages, setError, setStatus });
 
-  // Thumbs up/down on one answer (stored with the turn, for evaluation).
-  const rate = (message, rating) =>
-    rateRagTurn(token, locale, message.sessionId, message.turnId, rating);
+    let sessionId = activeId || (await startSession());
+    if (sessionId) {
+      setMessages((m) => [...m, { role: 'user', content: q }]);
+      let outcome = await ask(sessionId);
+      if (outcome === 'gone') {
+        // The conversation no longer exists for this account: continue in a
+        // new one instead of showing an error.
+        sessionId = await startSession();
+        if (sessionId) {
+          setMessages([{ role: 'user', content: q }]);
+          outcome = await ask(sessionId);
+          if (outcome === 'gone') setError('Could not start a chat. Please try again.');
+        }
+      }
+    }
+    setLoading(false);
+    setStatus(null);
+  };
 
   // Chat requires login (backend rejects anonymous sessions with 401/404).
   if (!token) return null;
@@ -281,7 +235,6 @@ export const ChatLauncher = () => {
                 error={error}
                 bottomRef={bottomRef}
                 status={status}
-                onRate={rate}
               />
             )}
           </div>

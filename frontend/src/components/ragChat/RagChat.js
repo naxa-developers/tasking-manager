@@ -6,11 +6,10 @@ import {
   listRagSessions,
   getRagSession,
   deleteRagSession,
-  rateRagTurn,
-  streamRagSessionChat,
+  requestErrorMessage,
   RAG_MAX_QUESTION_CHARS,
 } from '../../api/rag';
-import { turnsToMessages, withMeta } from './chatState';
+import { streamAnswer, turnsToMessages } from './chatState';
 import { Button } from '../button';
 import { ChatMessageList } from './ChatMessage';
 import { ChatInput } from './ChatInput';
@@ -42,23 +41,29 @@ export const RagChat = () => {
     try {
       const data = await getRagSession(token, locale, id);
       // The API returns turns (question + answer), not role-tagged messages.
-      setMessages(turnsToMessages(data.turns, id));
+      setMessages(turnsToMessages(data.turns));
     } catch (err) {
-      setError(err?.response?.data?.Error || err?.message || 'Failed to load session');
+      setError(requestErrorMessage(err, 'Failed to load session'));
     }
   };
 
-  const newSession = async () => {
-    setError(null);
+  const startSession = async () => {
     try {
       const session = await createRagSession(token, locale, {});
       setSessions((s) => [session, ...s]);
       setActiveId(session.id);
       setMessages([]);
-      setQuestion('');
+      return session.id;
     } catch (err) {
-      setError(err?.response?.data?.Error || err?.message || 'Failed to create session');
+      setError(requestErrorMessage(err, 'Failed to create session'));
+      return null;
     }
+  };
+
+  const newSession = async () => {
+    setError(null);
+    setQuestion('');
+    await startSession();
   };
 
   const removeSession = async (id) => {
@@ -71,7 +76,7 @@ export const RagChat = () => {
         setMessages([]);
       }
     } catch (err) {
-      setError(err?.response?.data?.Error || err?.message || 'Failed to delete session');
+      setError(requestErrorMessage(err, 'Failed to delete session'));
     }
   };
 
@@ -89,7 +94,7 @@ export const RagChat = () => {
         await selectSession(list[0].id);
       }
     } catch (err) {
-      setError(err?.response?.data?.Error || err?.message || 'Failed to load sessions');
+      setError(requestErrorMessage(err, 'Failed to load sessions'));
     } finally {
       setBooting(false);
     }
@@ -99,10 +104,6 @@ export const RagChat = () => {
     bootstrap();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-
-  // Thumbs up/down on one answer (stored with the turn, for evaluation).
-  const rate = (message, rating) =>
-    rateRagTurn(token, locale, message.sessionId, message.turnId, rating);
 
   const send = async (e) => {
     e?.preventDefault();
@@ -117,50 +118,27 @@ export const RagChat = () => {
     setQuestion('');
     setLoading(true);
     setStatus(null);
+    const ask = (sessionId) =>
+      streamAnswer({ token, locale, sessionId, question: q, setMessages, setError, setStatus });
 
-    let acc = '';
-
-    streamRagSessionChat(
-      token,
-      locale,
-      activeId,
-      { question: q },
-      (delta) => {
-        acc += delta;
-        setMessages((m) => {
-          const copy = [...m];
-          const last = copy[copy.length - 1];
-          if (last && last.role === 'assistant' && last.streaming) {
-            copy[copy.length - 1] = { ...last, content: acc };
-          } else {
-            copy.push({ role: 'assistant', content: acc, streaming: true });
-          }
-          return copy;
-        });
-      },
-      (meta) => {
-        setMessages((m) => withMeta(m, meta, activeId));
-      },
-      (err) => {
-        setError(err);
-        setMessages((m) => {
-          const copy = [...m];
-          const last = copy[copy.length - 1];
-          if (last && last.role === 'assistant' && last.streaming) {
-            copy[copy.length - 1] = { ...last, streaming: false, isError: true };
-          }
-          return copy;
-        });
-      },
-      (next) => setStatus(next),
-    ).finally(() => {
-      setLoading(false);
-      setStatus(null);
-      // Refresh the session title (auto-set from first question) in the sidebar.
-      listRagSessions(token, locale)
-        .then((d) => setSessions(d.sessions || []))
-        .catch(() => {});
-    });
+    let outcome = await ask(activeId);
+    if (outcome === 'gone') {
+      // This conversation no longer exists for this account: drop it from the
+      // list and continue in a new one instead of showing an error.
+      setSessions((list) => list.filter((x) => x.id !== activeId));
+      const sessionId = await startSession();
+      if (sessionId) {
+        setMessages([{ role: 'user', content: q }]);
+        outcome = await ask(sessionId);
+        if (outcome === 'gone') setError('Could not start a chat. Please try again.');
+      }
+    }
+    setLoading(false);
+    setStatus(null);
+    // Refresh the session title (auto-set from first question) in the sidebar.
+    listRagSessions(token, locale)
+      .then((d) => setSessions(d.sessions || []))
+      .catch(() => {});
   };
 
   return (
@@ -228,7 +206,6 @@ export const RagChat = () => {
                 error={error}
                 bottomRef={bottomRef}
                 status={status}
-                onRate={rate}
               />
             )}
             {/* Keep bottomRef for scroll even when booting is done above? ChatMessageList also has one, but we need outer */}

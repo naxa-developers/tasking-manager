@@ -157,7 +157,7 @@ async def list_turns(
     rows = await db.fetch_all(
         query=f"""
             SELECT id, session_id, question, answer, route, ops, project_id,
-                   reason, citations, model, candidate_count, created_at, feedback
+                   reason, citations, model, candidate_count, created_at
             FROM rag_turns
             WHERE session_id = :session_id
             ORDER BY created_at {order}, id {order}
@@ -166,42 +166,6 @@ async def list_turns(
         values={"session_id": session_id, "limit": max(1, int(limit))},
     )
     return [_turn_from_row(row) for row in rows]
-
-
-_RATINGS = {"up": 1, "down": -1}
-
-
-async def set_turn_feedback(
-    session_id: int,
-    turn_id: int,
-    user_id: int,
-    rating: str,
-    comment: Optional[str],
-    db: Database,
-) -> None:
-    """Record the owner's thumbs up/down on one turn; SessionNotFound otherwise.
-
-    Writes only chat's own table, and only a turn of a session the asker owns.
-    """
-    session_id = _session_id(session_id)
-    await _owned(session_id, user_id, db)
-    row = await db.fetch_one(
-        query="""
-            UPDATE rag_turns
-            SET feedback = :feedback, feedback_comment = :comment, feedback_at = :at
-            WHERE id = :turn_id AND session_id = :session_id
-            RETURNING id
-        """,
-        values={
-            "feedback": _RATINGS[rating],
-            "comment": (comment or "").strip()[:500] or None,
-            "at": timestamp(),
-            "turn_id": int(turn_id),
-            "session_id": session_id,
-        },
-    )
-    if row is None:
-        raise SessionNotFound()
 
 
 async def append_turn(

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React from 'react';
 import { marked } from 'marked';
 import DOMPurify from 'dompurify';
 import { statusText } from './chatState';
@@ -157,80 +157,7 @@ function renderContent(raw) {
   );
 }
 
-function Sources({ sources }) {
-  if (!sources || sources.length === 0) return null;
-  const docs = [];
-  const seen = new Set();
-  sources
-    .filter((s) => s.kind === 'doc')
-    .forEach((s) => {
-      if (!seen.has(s.title)) {
-        seen.add(s.title);
-        docs.push(s);
-      }
-    });
-  const live = sources.filter((s) => s.kind === 'live');
-  return (
-    <div className="f7 mt2 o-80" data-testid="chat-sources">
-      <span className="b">Sources: </span>
-      {docs.map((s) => (
-        <span key={`d${s.n}`} className="mr2">
-          [{s.n}] {s.title}
-        </span>
-      ))}
-      {live.map((s) => (
-        <span key={`l${s.title}`} className="mr2">
-          Live Tasking Manager data: {s.title}
-        </span>
-      ))}
-    </div>
-  );
-}
-
-function Feedback({ message, onRate }) {
-  const [sent, setSent] = useState(message.feedback || null);
-  const [failed, setFailed] = useState(false);
-  if (!onRate || !message.turnId || !message.sessionId || message.streaming) return null;
-  const rate = async (rating) => {
-    setFailed(false);
-    try {
-      await onRate(message, rating);
-      setSent(rating);
-    } catch (e) {
-      setFailed(true);
-    }
-  };
-  return (
-    <div className="f7 mt2 o-70" data-testid="chat-feedback">
-      {sent ? (
-        <span>Thanks for the feedback.</span>
-      ) : (
-        <>
-          <span className="mr2">Was this helpful?</span>
-          <button
-            type="button"
-            className="bn bg-transparent pointer mr1"
-            aria-label="Helpful"
-            onClick={() => rate('up')}
-          >
-            👍
-          </button>
-          <button
-            type="button"
-            className="bn bg-transparent pointer"
-            aria-label="Not helpful"
-            onClick={() => rate('down')}
-          >
-            👎
-          </button>
-          {failed && <span className="red ml2">Could not save, try again.</span>}
-        </>
-      )}
-    </div>
-  );
-}
-
-export const ChatMessage = ({ message, onRate }) => {
+export const ChatMessage = ({ message }) => {
   const m = message;
   return (
     <div
@@ -244,20 +171,18 @@ export const ChatMessage = ({ message, onRate }) => {
         {renderContent(m.content)}
         {m.streaming && <span className="o-60"> ▌</span>}
       </div>
-      {m.role === 'assistant' && !m.streaming && <Sources sources={m.sources} />}
-      {m.role === 'assistant' && <Feedback message={m} onRate={onRate} />}
     </div>
   );
 };
 
-export const ChatMessageList = ({ messages, loading, error, bottomRef, status, onRate }) => {
+export const ChatMessageList = ({ messages, loading, error, bottomRef, status }) => {
   const list = messages.length === 0 ? [{ role: 'assistant', content: GREETING }] : messages;
   const last = list[list.length - 1];
   const answering = last && last.role === 'assistant' && last.streaming;
   return (
     <>
       {list.map((m, i) => (
-        <ChatMessage key={i} message={m} onRate={onRate} />
+        <ChatMessage key={i} message={m} />
       ))}
       {loading && !answering && <div className="f6 i o-60 pa2">{statusText(status)}</div>}
       {error && <div className="f7 red pa2 bg-washed-red br1">{error}</div>}
