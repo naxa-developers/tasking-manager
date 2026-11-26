@@ -26,7 +26,12 @@ def _valid_table_name(name: str) -> bool:
 
 
 def _truncate_table(table: str) -> bool:
-    """Truncate data_{table} (fall back to {table}); True on success."""
+    """Empty data_{table} (or {table}) before re-indexing; True on success.
+
+    A table that does not exist yet (the first index on a fresh database) has
+    nothing to empty, so that is success: PGVectorStore creates it on insert.
+    Any other error is a failure, so a live table is never indexed twice.
+    """
     from chat.config import get_db_connection
 
     try:
@@ -37,16 +42,23 @@ def _truncate_table(table: str) -> bool:
     try:
         conn.autocommit = True
         cur = conn.cursor()
-        # PGVectorStore uses data_{table} per from_params
+        # PGVectorStore uses data_{table} per from_params. Names are
+        # allow-listed by _valid_table_name, so quoting them here is safe.
         for tbl in (f"data_{table}", table):
+            cur.execute("SELECT to_regclass(%s) IS NOT NULL", (f'"{tbl}"',))
+            if not cur.fetchone()[0]:
+                continue
             try:
                 cur.execute(f'TRUNCATE "{tbl}";')  # type: ignore
-                print(f"[index] truncated {tbl}")
-                return True
-            except Exception:
-                conn.rollback()
-                continue
-        print("[index] truncate failed: no matching table", file=sys.stderr)
+            except Exception as e:
+                print(f"[index] truncate of {tbl} failed: {e}", file=sys.stderr)
+                return False
+            print(f"[index] truncated {tbl}")
+            return True
+        print(f"[index] nothing to truncate: data_{table} does not exist yet")
+        return True
+    except Exception as e:
+        print(f"[index] truncate failed: {e}", file=sys.stderr)
         return False
     finally:
         try:
