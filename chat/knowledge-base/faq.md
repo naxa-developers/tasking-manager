@@ -44,6 +44,10 @@ inventory_rows:
 - INV-FAQ-31
 - INV-FAQ-32
 - INV-FAQ-33
+- INV-FAQ-34
+- INV-FAQ-35
+- INV-FAQ-36
+- INV-FAQ-37
 sources:
 - guide: retrieval/sources/learnosm-tm-user.json
 - guide: retrieval/sources/learnosm-tm-admin.json
@@ -55,6 +59,9 @@ sources:
 - frontend: frontend/src/views/settings.js
 - backend: backend/services/users/user_service.py
 - backend: backend/services/project_service.py
+- backend: backend/services/project_admin_service.py
+- backend: backend/services/team_service.py
+- backend: backend/models/postgis/statuses.py
 ---
 
 # Frequently asked questions (FAQ)
@@ -178,6 +185,24 @@ Who can access info depends on project **permissions** set by administrators und
 ### How can I request deletion of my personal data?
 
 Not covered in LearnOSM TM guides (secondary) — the deletion process is not documented in the current guides; contact the HOT instance administrators and see OSM data-deletion guidance.
+
+## Roles, organizations and conduct
+
+### How do I become a validator?
+
+There is no separate validator account: who may validate is set per project, and the project page shows it. A project can require a minimum mapper level for validation (often Intermediate), and it can limit validation to members of the teams it assigns the **Validator** or **Project Manager** role. So to validate a project, raise your mapper level by mapping (see **Mapper levels and badges**), and, if the project validates by team, join that team from the **Teams** page: depending on the team you can join directly, ask to join, or need an invitation from its managers. Nobody except an administrator can validate a task they mapped themselves.
+
+### How do I get project manager rights or create a new project?
+
+Only organization managers and administrators can create projects. To create projects for an organization, ask one of its organization managers (or a Tasking Manager administrator) to add you as a manager of that organization. To manage an existing project without creating new ones, its managers can assign a team you are in the **Project Manager** role on that project; the person who created a project also manages it.
+
+### How do I get my organization added to the Tasking Manager?
+
+Only administrators can create organizations. Contact the administrators of the Tasking Manager you use; on the HOT Tasking Manager, start with the support contacts in **How do I contact technical support?**. Once the organization exists, its managers can add other managers and create teams and projects for it.
+
+### How do I report a user?
+
+The Tasking Manager has no "report user" button. Report spam, abuse or deliberately harmful mapping to the administrators of the Tasking Manager you use (on the HOT Tasking Manager, through the support contacts in **How do I contact technical support?**), and tell the project's managers by @mentioning them in the project's **Questions and Comments**. Administrators can block an account, which makes it read-only so it can no longer map or validate. For problems with someone's OpenStreetMap edits or messages, use **Report this user** on their openstreetmap.org profile page.
 
 ## Feedback and Updates
 

@@ -96,3 +96,11 @@ new = {c["id"]: c["embedding_hash"] for c in json.load(open("/tmp/kb_check.json"
 print("identical:", old == new, f"({len(new)} chunks)")
 EOF
 ```
+
+## Changes after the recovery
+
+- 2026-11-26: `faq.md` gained a "Roles, organizations and conduct" section
+  (becoming a validator, project manager rights, adding an organization,
+  reporting a user). These answers are new, written from the permission code
+  listed in its `sources`; they were not part of the original build, so the
+  build no longer matches `chunks.old.json` for `faq.md`.
